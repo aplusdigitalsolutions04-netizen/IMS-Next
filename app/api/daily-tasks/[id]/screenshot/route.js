@@ -37,7 +37,9 @@ export const POST = withErrorHandling(async (request, { params }) => {
   } catch (err) {
     if (err instanceof ApiError) throw err;
     console.error("[daily-tasks] stamping the screenshot failed:", err);
-    throw new ApiError(400, "That file isn't a valid image.");
+    // a server-side problem (no image library) must not be reported as "your picture is bad"
+    if (err?.code === "STAMP_ENGINE_UNAVAILABLE") throw new ApiError(500, err.message);
+    throw new ApiError(400, `That file isn't a valid image. (${String(err?.message || err).replace(/\s+/g, " ").slice(0, 160)})`);
   }
 
   let saved;
