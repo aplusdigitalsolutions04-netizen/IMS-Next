@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireCompany, isSuperUser, ApiError } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
+import { HOLDING_SQL } from "@/lib/serialRules";
 
 // One-off diagnostic: there's no DB-level UNIQUE constraint on
 // inventorystockinserial.serialNumber (duplicate prevention today is only an
@@ -17,6 +18,8 @@ export const GET = withErrorHandling(async (request) => {
   requireCompany(user);
   if (!isSuperUser(user.role)) throw new ApiError(403, "Admin only.");
 
+  // A serial that was sold and bought again has one old Dispatched/Sold row and one live row - that is normal
+  // (see lib/serialRules.js), so only numbers held by MORE THAN ONE live row are listed.
   const [rows] = await mysqlPool.query(
     `SELECT s.guid, s.serialNumber, s.serialStatus, s.itemVariantId, s.godownGuid, s.createdAt, s.stockInDetailId,
             iv.variantName, iim.itemName
@@ -26,7 +29,7 @@ export const GET = withErrorHandling(async (request) => {
      WHERE s.companyGuid = ? AND s.isDeleted = 0
        AND s.serialNumber IN (
          SELECT serialNumber FROM inventorystockinserial
-         WHERE companyGuid = ? AND isDeleted = 0
+         WHERE companyGuid = ? AND isDeleted = 0 AND ${HOLDING_SQL}
          GROUP BY serialNumber HAVING COUNT(*) > 1
        )
      ORDER BY s.serialNumber, s.createdAt`,

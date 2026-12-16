@@ -19,23 +19,23 @@ export const getAuthHeaders = () => {
 
 export const STATUS_CONFIG = {
   Draft: { label: "Draft", bgClass: "bg-slate-100 border-slate-300 text-slate-600", dotClass: "bg-slate-400", icon: Clock, step: 0 },
-  Pending: { label: "Pending", bgClass: "bg-slate-100 border-slate-300 text-slate-700", dotClass: "bg-slate-400", icon: Clock, step: 0 },
-  "Order Confirmed": { label: "Order Confirmed", bgClass: "bg-blue-50 border-blue-200 text-blue-700", dotClass: "bg-blue-400", icon: CheckCircle, step: 0.5 },
-  "Order Not Confirmed": { label: "On Hold", bgClass: "bg-yellow-50 border-yellow-200 text-yellow-700", dotClass: "bg-yellow-500", icon: PauseCircle, step: 0 },
-  "Order On Hold": { label: "On Hold", bgClass: "bg-yellow-50 border-yellow-200 text-yellow-700", dotClass: "bg-yellow-500", icon: PauseCircle, step: 0 },
+  Pending: { label: "Pending", bgClass: "bg-stone-100 border-stone-300 text-stone-700", dotClass: "bg-stone-500", icon: Clock, step: 0 },
+  "Order Confirmed": { label: "Order Confirmed", bgClass: "bg-blue-100 border-blue-300 text-blue-700", dotClass: "bg-blue-500", icon: CheckCircle, step: 0.5 },
+  "Order Not Confirmed": { label: "On Hold", bgClass: "bg-yellow-100 border-yellow-300 text-yellow-800", dotClass: "bg-yellow-500", icon: PauseCircle, step: 0 },
+  "Order On Hold": { label: "On Hold", bgClass: "bg-yellow-100 border-yellow-300 text-yellow-800", dotClass: "bg-yellow-500", icon: PauseCircle, step: 0 },
   "Send for Billing": { label: "Send for Billing", bgClass: "bg-indigo-100 border-indigo-300 text-indigo-700", dotClass: "bg-indigo-500", icon: Receipt, step: 1 },
-  Billing: { label: "Billing", bgClass: "bg-indigo-100 border-indigo-300 text-indigo-700", dotClass: "bg-indigo-500", icon: Receipt, step: 1 },
-  "Ready for Pickup": { label: "Ready for Pickup", bgClass: "bg-amber-100 border-amber-300 text-amber-700", dotClass: "bg-amber-500", icon: Box, step: 2 },
+  Billing: { label: "Billing", bgClass: "bg-teal-100 border-teal-300 text-teal-700", dotClass: "bg-teal-500", icon: Receipt, step: 1 },
+  "Ready for Pickup": { label: "Ready for Pickup", bgClass: "bg-amber-100 border-amber-300 text-amber-800", dotClass: "bg-amber-500", icon: Box, step: 2 },
   Dispatched: { label: "Dispatched", bgClass: "bg-purple-100 border-purple-300 text-purple-700", dotClass: "bg-purple-500", icon: Truck, step: 3 },
   "Delivery in Process": { label: "Out for Delivery", bgClass: "bg-orange-100 border-orange-300 text-orange-700", dotClass: "bg-orange-500", icon: Truck, step: 4 },
-  "POD Pending": { label: "POD Pending", bgClass: "bg-amber-100 border-amber-300 text-amber-700", dotClass: "bg-amber-500", icon: Box, step: 4 },
-  Delivered: { label: "Delivered", bgClass: "bg-emerald-100 border-emerald-300 text-emerald-700", dotClass: "bg-emerald-500", icon: CheckCircle, step: 5 },
+  "POD Pending": { label: "POD Pending", bgClass: "bg-lime-100 border-lime-300 text-lime-800", dotClass: "bg-lime-500", icon: Box, step: 4 },
+  Delivered: { label: "Delivered", bgClass: "bg-green-100 border-green-300 text-green-700", dotClass: "bg-green-500", icon: CheckCircle, step: 5 },
   Completed: { label: "Completed", bgClass: "bg-slate-800 border-slate-900 text-white shadow-md shadow-slate-300", dotClass: "bg-white", icon: CheckSquare, step: 6 },
   RTO: { label: "RTO", bgClass: "bg-red-100 border-red-300 text-red-700", dotClass: "bg-red-500", icon: AlertCircle, step: -1 },
-  Returned: { label: "Returned", bgClass: "bg-red-100 border-red-300 text-red-700", dotClass: "bg-red-500", icon: AlertCircle, step: -1 },
-  "Partially Returned": { label: "Partially Returned", bgClass: "bg-orange-100 border-orange-300 text-orange-800", dotClass: "bg-orange-500", icon: RotateCcw, step: -1 },
-  "Order Cancelled": { label: "Cancelled", bgClass: "bg-red-50 border-red-200 text-red-700", dotClass: "bg-red-500", icon: Ban, step: -1 },
-  "Packing in Process": { label: "Packing in Process", bgClass: "bg-indigo-100 border-indigo-300 text-indigo-700", dotClass: "bg-indigo-500", icon: Receipt, step: 1.5 },
+  Returned: { label: "Returned", bgClass: "bg-pink-100 border-pink-300 text-pink-700", dotClass: "bg-pink-500", icon: AlertCircle, step: -1 },
+  "Partially Returned": { label: "Partially Returned", bgClass: "bg-fuchsia-100 border-fuchsia-300 text-fuchsia-800", dotClass: "bg-fuchsia-500", icon: RotateCcw, step: -1 },
+  "Order Cancelled": { label: "Cancelled", bgClass: "bg-rose-100 border-rose-300 text-rose-700", dotClass: "bg-rose-500", icon: Ban, step: -1 },
+  "Packing in Process": { label: "Packing in Process", bgClass: "bg-cyan-100 border-cyan-300 text-cyan-700", dotClass: "bg-cyan-500", icon: Receipt, step: 1.5 },
 };
 
 export const UPDATE_STATUS_OPTIONS = [
@@ -211,6 +211,39 @@ export function calculateBatchFinancials(items, returns = []) {
 
 export function isHoldStatus(status) {
   return status === "Order On Hold" || status === "Order Not Confirmed";
+}
+
+// Colour of the small courier/logistics status chip (e.g. "In Transit"). A name that is also an order status uses that status' colour;
+// otherwise the colour follows the wording, so each kind of courier status looks different instead of everything being blue.
+export function statusChipClass(status) {
+  const t = String(status || "").trim();
+  if (STATUS_CONFIG[t]) return STATUS_CONFIG[t].bgClass;
+  const l = t.toLowerCase();
+  if (l === "billed" || l === "ready for dispatch") return STATUS_CONFIG["Packing in Process"].bgClass;
+  if (/payment/.test(l)) return "bg-violet-100 border-violet-300 text-violet-700";
+  if (/stocked out/.test(l)) return "bg-zinc-200 border-zinc-300 text-zinc-700";
+  const pick = (c) => `bg-${c}-100 border-${c}-300 text-${c}-700`;
+  if (/out for delivery/.test(l)) return STATUS_CONFIG["Delivery in Process"].bgClass;
+  if (/deliver/.test(l)) return STATUS_CONFIG.Delivered.bgClass;
+  if (/rto|return/.test(l)) return STATUS_CONFIG.RTO.bgClass;
+  if (/cancel/.test(l)) return STATUS_CONFIG["Order Cancelled"].bgClass;
+  if (/pick/.test(l)) return STATUS_CONFIG["Ready for Pickup"].bgClass;
+  if (/dispatch|manifest|shipped/.test(l)) return STATUS_CONFIG.Dispatched.bgClass;
+  if (/transit|reached|hub|arriv/.test(l)) return "bg-sky-100 border-sky-300 text-sky-700";
+  if (/pack/.test(l)) return STATUS_CONFIG["Packing in Process"].bgClass;
+  if (/hold|pending|wait/.test(l)) return STATUS_CONFIG["Order On Hold"].bgClass;
+  return pick("blue");
+}
+export const logisticsChipClass = statusChipClass;
+
+// Solid colour of a status (for the stripe on an order card): the same colour family the status chip uses; Completed is black.
+const ACCENT = { slate: "#64748b", stone: "#78716c", blue: "#3b82f6", yellow: "#eab308", indigo: "#6366f1", teal: "#14b8a6", amber: "#f59e0b", purple: "#a855f7", orange: "#f97316", lime: "#84cc16", green: "#22c55e", red: "#ef4444", pink: "#ec4899", fuchsia: "#d946ef", rose: "#f43f5e", cyan: "#06b6d4", sky: "#0ea5e9", violet: "#8b5cf6", zinc: "#71717a" };
+export function statusAccentColor(status) {
+  const cls = statusChipClass(status);
+  const m = /bg-([a-z]+)-(\d+)/.exec(cls);
+  if (!m) return undefined;
+  if (m[1] === "slate" && m[2] === "800") return "#0f172a";
+  return ACCENT[m[1]];
 }
 
 export function resolveDisplayStatus(status) {

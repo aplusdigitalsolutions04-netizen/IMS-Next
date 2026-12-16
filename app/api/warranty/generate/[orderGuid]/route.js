@@ -4,7 +4,8 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireCompany, ApiError } from "@/lib/auth";
 import { authorizeWarranty } from "@/lib/warrantyAuth";
 import { readUploadedFileBuffer } from "@/lib/upload";
-import { DEFAULT_CERT_HTML, renderTemplate } from "@/lib/warrantyTemplate";
+import { DEFAULT_CERT_HTML, renderTemplate, wrapWithLetterhead } from "@/lib/warrantyTemplate";
+import { getCompanyLetterhead } from "@/lib/letterhead";
 import { withErrorHandling } from "@/lib/apiResponse";
 
 export const GET = withErrorHandling(async (request, { params }) => {
@@ -50,6 +51,10 @@ export const GET = withErrorHandling(async (request, { params }) => {
 
   const [tplRows] = await mysqlPool.query("SELECT * FROM warranty_template WHERE companyGuid=? LIMIT 1", [user.companyId]);
   const template = tplRows[0] || {};
+  // The template is shared in layout but every company issues it in its own name.
+  const [[company]] = await mysqlPool.query("SELECT name, gstNumber FROM companies WHERE guid = ?", [user.companyId]);
+  if (company?.name) template.companyName = company.name;
+  if (!template.companyGstin && company?.gstNumber) template.companyGstin = company.gstNumber;
 
   const loadImageAsDataUrl = async (relativePath, label) => {
     try {
@@ -87,7 +92,9 @@ export const GET = withErrorHandling(async (request, { params }) => {
 
     const bodyHtml = renderTemplate(bodyTemplate, template, order);
 
-    html = headerImgUrl
+    // The company's full letterhead is used unless this template has its own header (uploaded in the Warranty page), which wins.
+    const lh = !headerImgUrl && !template.headerHtml ? await getCompanyLetterhead(user.companyId).catch(() => null) : null;
+    html = lh?.png ? wrapWithLetterhead(bodyHtml, lh) : headerImgUrl
       ? `<div style="margin:0;padding:0;line-height:0;font-size:0;width:100%;display:block;">`
         + `<img src="${headerImgUrl}" style="display:block;width:100%;height:auto;border:0;" />`
         + `</div>${bodyHtml}`

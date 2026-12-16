@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
-import { authenticateRequest, authorizeReadWrite, requireCompany } from "@/lib/auth";
+import { authenticateRequest, authorizeReadWrite, requireCompany, resolveScopedCompanyGuid } from "@/lib/auth";
 import { withErrorHandling } from "@/lib/apiResponse";
 
 // Dashboard's "Stock Available" card (app/(app)/page.js) used to be driven
@@ -16,6 +16,9 @@ export const GET = withErrorHandling(async (request) => {
   requireCompany(user);
   authorizeReadWrite(user, "GET", { permission: "dashboard", denyMessage: "You do not have access to dashboard data." });
 
+  // null = Dashboard's "All Companies" (Admin only): every clause below drops its company filter
+  const cid = resolveScopedCompanyGuid(user, request);
+
   const { searchParams } = new URL(request.url);
   const fyStart = searchParams.get("fyStart");
   const fyEnd = searchParams.get("fyEnd");
@@ -28,10 +31,11 @@ export const GET = withErrorHandling(async (request) => {
     `SELECT COUNT(*) as count FROM inventorystockinserial sr
      JOIN inventoryitemvariant v ON sr.itemVariantId = v.itemVariantId
      JOIN inventoryitemmaster i ON v.itemId = i.itemId
-     WHERE sr.serialStatus = 'Available' AND sr.isDeleted = 0 AND sr.companyGuid = ?
+     WHERE sr.serialStatus = 'Available' AND sr.isDeleted = 0 ${cid ? "AND sr.companyGuid = ?" : ""}
        AND v.isDeleted = 0 AND i.isDeleted = 0
+       AND EXISTS (SELECT 1 FROM companies WHERE guid = sr.companyGuid AND isActive = 1)
        ${fyStart && fyEnd ? "AND sr.createdAt BETWEEN ? AND ?" : ""}`,
-    fyStart && fyEnd ? [user.companyId, fyStart, fyEnd] : [user.companyId]
+    [...(cid ? [cid] : []), ...(fyStart && fyEnd ? [fyStart, fyEnd] : [])]
   );
 
   // Non-serialized ("not trackable") variants keep their available quantity
@@ -49,11 +53,11 @@ export const GET = withErrorHandling(async (request) => {
      FROM inventoryvariantstock s
      JOIN inventoryitemvariant v ON s.itemVariantId = v.itemVariantId
      JOIN inventoryitemmaster i ON v.itemId = i.itemId
-     WHERE i.isTrackable = 0 AND v.isDeleted = 0 AND i.isDeleted = 0 AND v.companyGuid = ?
+     WHERE i.isTrackable = 0 AND v.isDeleted = 0 AND i.isDeleted = 0 ${cid ? "AND v.companyGuid = ?" : ""}
        AND EXISTS (SELECT 1 FROM companies WHERE guid = v.companyGuid AND isActive = 1)
        AND i.itemName != 'SYSTEM_COMBOS'
        AND v.itemVariantId NOT IN (SELECT parentVariantId FROM inventorycombomapping WHERE isDeleted = 0)`,
-    [user.companyId]
+    cid ? [cid] : []
   );
 
   const serializedAvailable = serializedRow?.count || 0;

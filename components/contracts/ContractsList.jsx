@@ -1,5 +1,6 @@
 "use client";
 import React, { useEffect, useState, useRef, useMemo } from "react";
+import api from "@/lib/client/apiClient";
 import { FileText, Loader2, Trash2, X, ListOrdered, Pencil, Ban, Plus, Save, PackagePlus, Search, ArrowUpDown, Columns3, ChevronLeft, ChevronRight, UploadCloud, FileDown, FileSpreadsheet, Tags } from "lucide-react";
 import Swal from "sweetalert2";
 import { contractsService } from "@/lib/services/contractsService";
@@ -7,8 +8,14 @@ import { printerService } from "@/lib/services/api";
 import { useCompany } from "@/lib/client/CompanyContext";
 import { useAppData } from "@/lib/client/AppDataContext";
 import AddProductWizard from "./AddProductWizard";
+import { linkProductsForDraft } from "./linkProductsForDraft";
 import { promptDeleteRemarks } from "@/lib/client/promptRemarks";
-import { resolveDisplayStatus } from "@/components/orderTracking/helpers";
+import { resolveDisplayStatus, statusChipClass } from "@/components/orderTracking/helpers";
+import FilterChips from "@/components/common/FilterChips";
+import EmptyState from "@/components/common/EmptyState";
+import { SkeletonRows } from "@/components/common/Skeleton";
+import { usePersistedColumns } from "@/lib/client/usePersistedColumns";
+import Pagination from "@/components/common/Pagination";
 
 const parseProducts = (val) => {
   if (!val) return [];
@@ -36,6 +43,7 @@ const EDIT_FIELDS = [
   { key: "generatedDate", label: "Generated Date", type: "date" },
   { key: "buyerContact", label: "Buyer Contact Number" },
   { key: "buyerEmail", label: "Buyer Email ID" },
+  { key: "paymentAuthorityEmail", label: "Payment Authority Email ID" },
   { key: "buyerGstin", label: "Buyer GSTIN" },
   { key: "buyerAddress", label: "Buyer Address" },
   { key: "ministry", label: "Ministry" },
@@ -212,6 +220,7 @@ const TOGGLABLE_COLUMNS = [
   { key: "buyerContact", label: "Buyer Contact" },
   { key: "products", label: "Products" },
   { key: "buyerEmail", label: "Buyer Email" },
+  { key: "paymentAuthorityEmail", label: "Payment Authority Email" },
   { key: "buyerGstin", label: "Buyer GSTIN" },
   { key: "buyerAddress", label: "Buyer Address" },
   { key: "deliveryStartAfter", label: "Delivery Start After" },
@@ -344,78 +353,77 @@ function ImportResultsModal({ results, onClose }) {
   );
 }
 
-const CANCEL_REASONS = ["Mutual Cancellation", "Buyer not accepting", "Other reason"];
+const FALLBACK_CANCEL_REASONS = ["Mutual Cancellation", "Buyer not accepting", "Other reason"];
+const isOtherReason = (r) => /^other/i.test(String(r || "").trim());
 
 function CancelContractModal({ contract, onClose, onCancelled }) {
   const [reason, setReason] = useState("");
   const [remarks, setRemarks] = useState("");
+  const [reasons, setReasons] = useState(FALLBACK_CANCEL_REASONS);
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  // the reasons come from the "Contract Cancel Reason" master (Dropdown Masters), where they can be added or changed
+  useEffect(() => {
+    let alive = true;
+    api.get("/dropdown/CONTRACT_CANCEL_REASON").then((r) => {
+      const list = (r.data?.data || []).map((o) => o.label).filter(Boolean);
+      if (alive && list.length) setReasons(list);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  const needsRemarks = isOtherReason(reason);
 
   const handleConfirm = async () => {
-    if (!reason) {
-      Swal.fire("Reason required", "Please select a reason for cancellation.", "warning");
-      return;
-    }
-    setSubmitting(true);
+    if (!reason) { setError("Select the reason for cancelling."); return; }
+    if (needsRemarks && !remarks.trim()) { setError("You chose Other: please write the reason."); return; }
+    setSubmitting(true); setError("");
     try {
       await contractsService.cancelContract(contract.guid, reason, remarks);
       onCancelled();
       onClose();
-    } catch (error) {
-      console.error("Cancel contract failed:", error);
-      Swal.fire("Error", error?.response?.data?.message || "Failed to cancel contract", "error");
+    } catch (err) {
+      console.error("Cancel contract failed:", err);
+      setError(err?.response?.data?.message || "Failed to cancel contract");
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
-        <div className="bg-gradient-to-r from-rose-600 to-red-500 p-5 relative">
-          <h3 className="text-lg font-black text-white">Cancel Contract</h3>
-          <button onClick={onClose} className="absolute top-4 right-4 p-1.5 bg-white/10 hover:bg-white/20 rounded-lg transition-colors">
-            <X size={16} className="text-white" />
-          </button>
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={() => !submitting && onClose()}>
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="bg-gradient-to-r from-rose-600 to-red-500 px-5 py-4 flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-lg font-black text-white">Cancel Contract</h3>
+            <p className="text-xs text-white/80 mt-0.5">{contract.contractNumber}{contract.organisation ? ` · ${contract.organisation}` : ""}</p>
+          </div>
+          <button onClick={onClose} disabled={submitting} className="p-1.5 bg-white/10 hover:bg-white/20 rounded-lg transition-colors"><X size={16} className="text-white" /></button>
         </div>
 
         <div className="p-5 space-y-4">
+          <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800">The contract moves to Cancelled Contracts, and the draft order made from it (if any) is cancelled too.</p>
           <div>
-            <label className="block text-sm font-bold text-slate-700 mb-1.5">Select Reason</label>
-            <select
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-indigo-100"
-            >
-              <option value="">-- Select Reason --</option>
-              {CANCEL_REASONS.map((r) => (
-                <option key={r} value={r}>{r}</option>
-              ))}
+            <label className="block text-xs font-black uppercase tracking-wide text-slate-500 mb-1.5">Reason <span className="text-rose-500">*</span></label>
+            <select value={reason} onChange={(e) => { setReason(e.target.value); setError(""); }} className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm outline-none focus:border-rose-400 focus:ring-4 focus:ring-rose-100">
+              <option value="">-- Select reason --</option>
+              {reasons.map((r) => <option key={r} value={r}>{r}</option>)}
             </select>
           </div>
-
           <div>
-            <textarea
-              value={remarks}
-              onChange={(e) => setRemarks(e.target.value)}
-              rows={3}
-              placeholder="Additional Remarks (optional)"
-              className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-100"
-            />
+            <label className="block text-xs font-black uppercase tracking-wide text-slate-500 mb-1.5">{needsRemarks ? <>Write the reason <span className="text-rose-500">*</span></> : "Remarks (optional)"}</label>
+            <textarea value={remarks} onChange={(e) => { setRemarks(e.target.value); setError(""); }} rows={3}
+              placeholder={needsRemarks ? "Why is the contract being cancelled?" : "Anything to note about this cancellation"}
+              className={`w-full bg-white border rounded-xl px-3 py-2 text-sm outline-none focus:ring-4 ${needsRemarks && !remarks.trim() ? "border-rose-300 focus:border-rose-400 focus:ring-rose-100" : "border-slate-200 focus:border-indigo-400 focus:ring-indigo-100"}`} />
           </div>
+          {error && <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700">{error}</p>}
         </div>
 
-        <div className="p-4 border-t border-slate-100 flex justify-end gap-3">
-          <button onClick={onClose} className="px-5 py-2.5 rounded-xl font-bold text-sm bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-md hover:from-emerald-600 hover:to-teal-600 transition-all">
-            Close
-          </button>
-          <button
-            onClick={handleConfirm}
-            disabled={submitting}
-            className="px-5 py-2.5 rounded-xl font-bold text-sm bg-gradient-to-r from-teal-500 to-emerald-500 text-white shadow-md hover:from-teal-600 hover:to-emerald-600 disabled:opacity-50 transition-all flex items-center gap-2"
-          >
-            {submitting ? <Loader2 className="animate-spin" size={16} /> : null}
-            Confirm Cancel
+        <div className="px-5 py-4 border-t border-slate-100 flex justify-end gap-3">
+          <button onClick={onClose} disabled={submitting} className="px-5 py-2.5 rounded-xl font-bold text-sm text-slate-600 hover:bg-slate-100">Keep contract</button>
+          <button onClick={handleConfirm} disabled={submitting} className="px-5 py-2.5 rounded-xl font-bold text-sm bg-gradient-to-r from-rose-600 to-red-500 text-white shadow-md hover:from-rose-700 hover:to-red-600 disabled:opacity-50 transition-all flex items-center gap-2">
+            {submitting ? <Loader2 size={15} className="animate-spin" /> : null} Confirm cancel
           </button>
         </div>
       </div>
@@ -455,8 +463,8 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
   const [searchTerm, setSearchTerm] = useState("");
   const [sortOrder, setSortOrder] = useState("desc"); // by Generated Date
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
-  const [visibleCols, setVisibleCols] = useState(() => new Set(TOGGLABLE_COLUMNS.map((c) => c.key)));
+  const [pageSize, setPageSize] = useState(25);
+  const [visibleCols, setVisibleCols, resetCols] = usePersistedColumns("contracts", TOGGLABLE_COLUMNS.map((c) => c.key), [...TOGGLABLE_COLUMNS, ...CANCEL_COLUMNS].map((c) => c.key));
   const [wizardProduct, setWizardProduct] = useState(null);
   const wizardResolveRef = React.useRef(null);
   const [creatingDraftFor, setCreatingDraftFor] = useState(null);
@@ -470,6 +478,12 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
   const [importResults, setImportResults] = useState(null);
   const importInputRef = useRef(null);
   const [categoryFilter, setCategoryFilter] = useState("All");
+  // More filters of the Saved Contracts list: its Contract Group, whether an order exists, whether the PDF is on file, and a date range
+  const [groupFilter, setGroupFilter] = useState("All"); // All | __any__ | __none__ | a group's id
+  const [orderFilter, setOrderFilter] = useState("All"); // All | the status the order is at ("No Order Yet" for a contract without one)
+  const [pdfFilter, setPdfFilter] = useState("All"); // All | yes | no
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const toggleCol = (key) =>
     setVisibleCols((prev) => {
       const next = new Set(prev);
@@ -684,7 +698,13 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
   const handleExport = async () => {
     setExporting(true);
     try {
-      await contractsService.exportContracts();
+      // exactly what the list shows (its tab and filters), not every contract of the company
+      const r = await contractsService.exportContracts(visibleContracts.map((c) => c.guid));
+      Swal.fire({
+        icon: "success", title: "Excel downloaded",
+        html: `<div style="font-size:14px"><b>${r.contracts}</b> contract${r.contracts === 1 ? "" : "s"} in the file.<br>Sheet "Contracts" has <b>${r.rows}</b> rows, one per product (a contract with several products takes several rows).<br>Sheet "Contract list" has one row per contract.</div>`,
+        timer: 6000, timerProgressBar: true,
+      });
     } catch (error) {
       console.error("Export contracts failed:", error);
       Swal.fire("Error", error?.response?.data?.message || "Failed to export contracts", "error");
@@ -717,74 +737,9 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
       return;
     }
 
-    // Products already linked to inventory (itemVariantId set, e.g. from the
-    // Contract Save wizard) are already known-good — re-checking by name can
-    // false-negative if the linked item's name differs slightly, so skip them.
-    const toCheck = products.filter((p) => !p.itemVariantId && p.productName).map((p) => ({ productName: p.productName, model: p.model }));
-    let results = [];
-    try {
-      results = toCheck.length > 0 ? await contractsService.checkProductsInInventory(toCheck) : [];
-    } catch (err) {
-      console.error("Inventory check failed:", err);
-      Swal.fire("Error", "Failed to check products against inventory", "error");
-      return;
-    }
-
-    let updated = [...products];
-    for (const r of results) {
-      if (r.exists && r.matchedBy === "name") continue;
-
-      if (r.exists && (r.matchedBy === "model" || r.matchedBy === "ai")) {
-        const choice = await Swal.fire({
-          title: r.matchedBy === "ai" ? "Similar product in inventory" : "Model already in inventory",
-          text: r.matchedBy === "ai"
-            ? `AI thinks "${r.productName}" is the same product as the existing item "${r.matchedName}" in your inventory. Use it, or create a separate new item?`
-            : `The model for "${r.productName}" matches an existing item ("${r.matchedName}") in your inventory. Use it, or create a separate new item?`,
-          icon: "question",
-          showDenyButton: true,
-          showCancelButton: true,
-          confirmButtonText: r.matchedBy === "ai" ? "Use Existing Item" : "Use Existing Model",
-          denyButtonText: "Create New",
-          cancelButtonText: "Cancel",
-        });
-        if (choice.isConfirmed) {
-          updated = updated.map((p) => (p.productName === r.productName ? { ...p, itemVariantId: r.itemVariantId } : p));
-          continue;
-        }
-        if (choice.isDenied) {
-          const product = updated.find((p) => p.productName === r.productName);
-          const itemVariantId = await promptAddProduct(product);
-          if (!itemVariantId) {
-            Swal.fire("Draft not created", "Every product must be added to inventory before creating the order draft.", "warning");
-            return;
-          }
-          updated = updated.map((p) => (p.productName === r.productName ? { ...p, itemVariantId } : p));
-          continue;
-        }
-        Swal.fire("Draft not created", "Every product must be added to inventory before creating the order draft.", "warning");
-        return;
-      }
-
-      const confirm = await Swal.fire({
-        title: "Product not in inventory",
-        text: `This product ("${r.productName}") is not available in your inventory. It must be added before an order draft can be created.`,
-        icon: "question",
-        showCancelButton: true,
-        confirmButtonText: "Add Product",
-        cancelButtonText: "Cancel",
-      });
-      if (!confirm.isConfirmed) {
-        Swal.fire("Draft not created", "Every product must be added to inventory before creating the order draft.", "warning");
-        return;
-      }
-      const product = updated.find((p) => p.productName === r.productName);
-      const itemVariantId = await promptAddProduct(product);
-      if (!itemVariantId) {
-        Swal.fire("Draft not created", "Every product must be added to inventory before creating the order draft.", "warning");
-        return;
-      }
-      updated = updated.map((p) => (p.productName === r.productName ? { ...p, itemVariantId } : p));
-    }
+    // Checks every product against Item Master and asks to add / reuse what is missing (shared with the Contract Workflow).
+    const updated = await linkProductsForDraft(products, promptAddProduct);
+    if (!updated) return;
 
     try {
       if (updated.some((p, i) => p.itemVariantId && p.itemVariantId !== products[i]?.itemVariantId)) {
@@ -820,10 +775,42 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
     return [...set].sort((a, b) => a.localeCompare(b));
   }, [contracts]);
 
+  const groupOptions = useMemo(() => {
+    const m = new Map();
+    contracts.forEach((c) => { if (c.groupGuid) m.set(c.groupGuid, c.groupName || "Group"); });
+    return [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [contracts]);
+  const extraFiltersOn = groupFilter !== "All" || orderFilter !== "All" || pdfFilter !== "All" || !!dateFrom || !!dateTo;
+  const clearExtraFilters = () => { setGroupFilter("All"); setOrderFilter("All"); setPdfFilter("All"); setDateFrom(""); setDateTo(""); };
+  const clearEveryFilter = () => { clearExtraFilters(); setCategoryFilter("All"); setSearchTerm(""); };
+
   const showingCancelled = statusFilter === "Cancelled";
+  // The status shown in the list for a contract: where its order stands, or "No Order Yet".
+  const displayStatusOf = (c) => (c.status === "Cancelled" ? "Cancelled" : c.orderStatus ? resolveDisplayStatus(c.orderStatus) : "No Order Yet");
+  // The statuses that actually exist among the contracts of this list, with how many contracts are at each.
+  const statusOptions = useMemo(() => {
+    const counts = new Map();
+    contracts.filter((c) => (showingCancelled ? c.status === "Cancelled" : c.status !== "Cancelled")).forEach((c) => {
+      const k = displayStatusOf(c);
+      counts.set(k, (counts.get(k) || 0) + 1);
+    });
+    return [...counts.entries()].sort((a, b) => (a[0] === "No Order Yet" ? -1 : b[0] === "No Order Yet" ? 1 : a[0].localeCompare(b[0])));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contracts, showingCancelled]);
   const visibleContracts = contracts
     .filter((c) => (showingCancelled ? c.status === "Cancelled" : c.status !== "Cancelled"))
     .filter((c) => categoryFilter === "All" || parseProducts(c.products).some((p) => p.categoryQuadrant === categoryFilter))
+    .filter((c) => groupFilter === "All" || (groupFilter === "__any__" ? !!c.groupGuid : groupFilter === "__none__" ? !c.groupGuid : c.groupGuid === groupFilter))
+    .filter((c) => orderFilter === "All" || displayStatusOf(c) === orderFilter)
+    .filter((c) => pdfFilter === "All" || (pdfFilter === "yes" ? !!c.hasDrivePdf : !c.hasDrivePdf))
+    .filter((c) => {
+      if (!dateFrom && !dateTo) return true;
+      const t = new Date(c.generatedDate).getTime();
+      if (!t) return false;
+      if (dateFrom && t < new Date(`${dateFrom}T00:00:00`).getTime()) return false;
+      if (dateTo && t > new Date(`${dateTo}T23:59:59`).getTime()) return false;
+      return true;
+    })
     .filter((c) => {
       const q = searchTerm.trim().toLowerCase();
       if (!q) return true;
@@ -848,7 +835,7 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
   // "adjusting state when a prop changes" — React's own guidance is to do
   // that during render rather than in an effect (avoids an extra render
   // pass): https://react.dev/learn/you-might-not-need-an-effect
-  const pageResetKey = `${statusFilter}|${searchTerm}|${sortOrder}|${pageSize}|${categoryFilter}`;
+  const pageResetKey = `${statusFilter}|${searchTerm}|${sortOrder}|${pageSize}|${categoryFilter}|${groupFilter}|${orderFilter}|${pdfFilter}|${dateFrom}|${dateTo}`;
   const [prevPageResetKey, setPrevPageResetKey] = useState(pageResetKey);
   if (pageResetKey !== prevPageResetKey) {
     setPrevPageResetKey(pageResetKey);
@@ -915,6 +902,32 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
             </select>
           </div>
         )}
+        <select value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)} title="Filter by Contract Group"
+          className="shrink-0 bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-600 outline-none focus:ring-2 focus:ring-indigo-100">
+          <option value="All">All groups</option>
+          <option value="__any__">In a group</option>
+          <option value="__none__">Not in any group</option>
+          {groupOptions.map(([guid, name]) => <option key={guid} value={guid}>{name}</option>)}
+        </select>
+        <select value={orderFilter} onChange={(e) => setOrderFilter(e.target.value)} title="Filter by the status of the contract's order"
+          className="shrink-0 bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-600 outline-none focus:ring-2 focus:ring-indigo-100">
+          <option value="All">Any status</option>
+          {statusOptions.map(([label, n]) => <option key={label} value={label}>{label} ({n})</option>)}
+        </select>
+        <select value={pdfFilter} onChange={(e) => setPdfFilter(e.target.value)} title="Filter by PDF"
+          className="shrink-0 bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-600 outline-none focus:ring-2 focus:ring-indigo-100">
+          <option value="All">PDF: any</option>
+          <option value="yes">PDF attached</option>
+          <option value="no">PDF missing</option>
+        </select>
+        <div className="flex shrink-0 items-center gap-1.5 text-xs font-semibold text-slate-500" title="Generated date from - to">
+          <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} max={dateTo || undefined} className="bg-white border border-slate-200 rounded-xl px-2.5 py-2.5 text-sm text-slate-600 outline-none focus:ring-2 focus:ring-indigo-100" />
+          to
+          <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} min={dateFrom || undefined} className="bg-white border border-slate-200 rounded-xl px-2.5 py-2.5 text-sm text-slate-600 outline-none focus:ring-2 focus:ring-indigo-100" />
+        </div>
+        {extraFiltersOn && (
+          <button onClick={clearExtraFilters} className="shrink-0 rounded-xl border border-rose-200 bg-white px-3 py-2.5 text-sm font-semibold text-rose-600 hover:bg-rose-50">Clear filters</button>
+        )}
         <button
           onClick={() => setSortOrder((prev) => (prev === "desc" ? "asc" : "desc"))}
           className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 transition-colors shrink-0"
@@ -929,6 +942,7 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
           onToggle={toggleCol}
           onSelectAll={selectAllCols}
           onClearAll={clearAllCols}
+          onReset={resetCols}
         />
         {!showingCancelled && (
           <button
@@ -963,6 +977,18 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
         )}
       </div>
 
+      <FilterChips
+        className="mb-3"
+        onClearAll={clearEveryFilter}
+        chips={[
+          categoryFilter !== "All" && { key: "category", label: "Category", value: categoryFilter, onClear: () => setCategoryFilter("All") },
+          groupFilter !== "All" && { key: "group", label: "Group", value: groupFilter === "__any__" ? "In a group" : groupFilter === "__none__" ? "Not in any group" : (groupOptions.find(([g]) => g === groupFilter)?.[1] || "Group"), onClear: () => setGroupFilter("All") },
+          orderFilter !== "All" && { key: "order", label: "Status", value: orderFilter, onClear: () => setOrderFilter("All") },
+          pdfFilter !== "All" && { key: "pdf", label: "PDF", value: pdfFilter === "yes" ? "Attached" : "Missing", onClear: () => setPdfFilter("All") },
+          (dateFrom || dateTo) && { key: "date", label: "Generated", value: [dateFrom, dateTo].filter(Boolean).join(" to "), onClear: () => { setDateFrom(""); setDateTo(""); } },
+        ].filter(Boolean)}
+      />
+
       <div className="overflow-x-auto rounded-2xl border border-slate-200">
         <table className="w-full text-left border-collapse text-sm">
           <thead>
@@ -979,17 +1005,19 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
               ))}
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody key={statusFilter} className="ims-fade divide-y divide-slate-100">
             {loading ? (
-              <tr>
-                <td colSpan={totalCols} className="p-8 text-center">
-                  <Loader2 className="animate-spin mx-auto text-indigo-600" size={24} />
-                </td>
-              </tr>
+              <SkeletonRows rows={8} cols={Math.min(totalCols || 6, 8)} />
             ) : visibleContracts.length === 0 ? (
               <tr>
-                <td colSpan={totalCols} className="p-8 text-center text-slate-400">
-                  {showingCancelled ? "No cancelled contracts" : "No contracts saved yet"}
+                <td colSpan={totalCols} className="p-4">
+                  <EmptyState
+                    icon={FileText}
+                    title={showingCancelled ? "No cancelled contracts" : "No contracts found"}
+                    hint={(searchTerm || categoryFilter !== "All" || extraFiltersOn) ? "Try different search criteria" : showingCancelled ? "" : "Upload a contract to get started"}
+                    actionLabel={searchTerm || categoryFilter !== "All" || extraFiltersOn ? "Clear filters and search" : undefined}
+                    onAction={clearEveryFilter}
+                  />
                 </td>
               </tr>
             ) : (
@@ -999,15 +1027,8 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
                 // empty — the actual state (Draft / Payment Pending / Completed /
                 // Order Cancelled / no order yet) comes from the order it created.
                 const displayStatus = isCancelled ? "Cancelled" : (c.orderStatus ? resolveDisplayStatus(c.orderStatus) : "No Order Yet");
-                const statusStyle = isCancelled
-                  ? "bg-rose-100 text-rose-700"
-                  : displayStatus === "Completed"
-                  ? "bg-emerald-100 text-emerald-700"
-                  : displayStatus === "Order Cancelled"
-                  ? "bg-rose-100 text-rose-700"
-                  : displayStatus === "No Order Yet"
-                  ? "bg-slate-100 text-slate-600"
-                  : "bg-amber-100 text-amber-700";
+                // Same colours as the Order Processing page (one colour per status).
+                const statusStyle = displayStatus === "No Order Yet" ? "bg-slate-100 border-slate-300 text-slate-600" : statusChipClass(isCancelled ? "Order Cancelled" : displayStatus);
                 const orderAlreadyExists = contractNumbersWithOrder.has(String(c.contractNumber || "").trim());
                 return (
                   <React.Fragment key={c.guid}>
@@ -1069,7 +1090,7 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
                     </td>
                     {visibleCols.has("status") && (
                       <td className="p-3 whitespace-nowrap">
-                        <span className={`px-2 py-1 rounded-full text-xs font-bold ${statusStyle}`}>
+                        <span className={`px-2 py-1 rounded-full text-xs font-bold border ${statusStyle}`}>
                           {displayStatus}
                         </span>
                       </td>
@@ -1091,6 +1112,7 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
                       </td>
                     )}
                     {visibleCols.has("buyerEmail") && <td className="p-3 whitespace-nowrap">{c.buyerEmail || "-"}</td>}
+                    {visibleCols.has("paymentAuthorityEmail") && <td className="p-3 whitespace-nowrap">{c.paymentAuthorityEmail || "-"}</td>}
                     {visibleCols.has("buyerGstin") && <td className="p-3 whitespace-nowrap">{c.buyerGstin || "-"}</td>}
                     {visibleCols.has("buyerAddress") && <td className="p-3 max-w-[200px] truncate" title={c.buyerAddress}>{c.buyerAddress || "-"}</td>}
                     {visibleCols.has("deliveryStartAfter") && <td className="p-3 whitespace-nowrap">{formatDate(c.deliveryStartAfter)}</td>}
@@ -1167,38 +1189,7 @@ export default function ContractsList({ statusFilter = "Active", currentUser }) 
       </div>
 
       {visibleContracts.length > 0 && (
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 mt-4 text-sm">
-          <div className="flex items-center gap-2 text-slate-500">
-            <span>Rows per page</span>
-            <select
-              value={pageSize}
-              onChange={(e) => setPageSize(Number(e.target.value))}
-              className="border border-slate-200 rounded-lg px-2 py-1 text-sm outline-none focus:ring-2 focus:ring-indigo-500"
-            >
-              {[10, 20, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
-            <span>
-              {(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, visibleContracts.length)} of {visibleContracts.length}
-            </span>
-          </div>
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              disabled={currentPage === 1}
-              className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-200"
-            >
-              <ChevronLeft size={16} />
-            </button>
-            <span className="px-3 text-slate-600 font-semibold">Page {currentPage} of {totalPages}</span>
-            <button
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              disabled={currentPage === totalPages}
-              className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-200"
-            >
-              <ChevronRight size={16} />
-            </button>
-          </div>
-        </div>
+        <Pagination currentPage={currentPage} pageSize={pageSize} totalRecords={visibleContracts.length} onPageChange={setCurrentPage} onPageSizeChange={(n) => { setPageSize(n); setCurrentPage(1); }} />
       )}
 
       {editingContract && (

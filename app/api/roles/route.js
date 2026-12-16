@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, authorizeMasterRead, authorizeMasterWrite, ApiError } from "@/lib/auth";
+import { logAudit } from "@/lib/auditTrail";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 
 // mysql2 auto-parses a JSON-typed column into a real array/object — but if
@@ -63,5 +64,6 @@ export const POST = withErrorHandling(async (request) => {
     "INSERT INTO roles (guid, name, baseTier, isBaseTier, isDeleted) VALUES (?, ?, ?, 0, 0)",
     [guid, trimmedName, trimmedName]
   );
+  await logAudit(request, user, { action: "Role created", entityType: "role", entityId: guid, entityName: trimmedName, summary: `Role "${trimmedName}" was created` });
   return NextResponse.json({ message: "Role created successfully.", guid });
 });

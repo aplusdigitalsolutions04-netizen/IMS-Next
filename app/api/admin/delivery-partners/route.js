@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireCompany, requirePermission, authorizeMasterWrite, ApiError } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
+import { ensureMailTaskTables } from "@/lib/orderMailTasks";
 
 // Delivery partners ride the existing generic dropdown_master/dropdown_option
 // tables under the "DELIVERY_PARTNER" code — the same code MasterDropdown
@@ -44,7 +45,11 @@ export const GET = withErrorHandling(async (request) => {
     "SELECT guid, option_label AS name, option_value AS value, is_active AS isActive, display_order AS sortOrder FROM dropdown_option WHERE dropdown_id = ? ORDER BY display_order ASC, option_label ASC",
     [master.id]
   );
-  return NextResponse.json({ data: rows });
+  // each partner's tracking link template (used by the client tracking mail)
+  await ensureMailTaskTables();
+  const [links] = await mysqlPool.query("SELECT partnerName, linkTemplate FROM delivery_partner_links WHERE companyGuid = ?", [user.companyId]);
+  const linkOf = new Map(links.map((l) => [String(l.partnerName).toLowerCase(), l.linkTemplate]));
+  return NextResponse.json({ data: rows.map((r) => ({ ...r, trackingLink: linkOf.get(String(r.name).toLowerCase()) || "" })) });
 });
 
 export const POST = withErrorHandling(async (request) => {

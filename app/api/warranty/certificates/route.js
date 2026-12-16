@@ -55,6 +55,7 @@ export const GET = withErrorHandling(async (request) => {
       wc.guid, wc.orderGuid, wc.orderNumber, wc.certFilename,
       wc.status, wc.createdBy, wc.createdAt, wc.updatedAt,
       o.customerName AS customerName,
+      o.consigneeName AS consigneeName,
       o.platform,
       o.gemOrderType
     FROM wc_certs wc

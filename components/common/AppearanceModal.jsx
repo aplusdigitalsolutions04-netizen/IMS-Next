@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Plus, Tag as TagIcon, Palette, Check, Trash2 } from 'lucide-react';
 import { printerService } from '@/lib/services/api';
 import { useToast } from '@/lib/client/ToastContext';
+import { tagParts } from '@/lib/client/tagStyle';
 
 export default function AppearanceModal({ isOpen, onClose, item, type, onUpdated }) {
   const toast = useToast();
@@ -308,14 +309,15 @@ export default function AppearanceModal({ isOpen, onClose, item, type, onUpdated
               ) : (
                 globalTags.map((tag) => {
                   const isSelected = selectedTags.some(t => t.tagName === tag.tagName);
+                  const { hex: tagHex } = tagParts(tag);
                   return (
                     <div key={tag.id} className="group relative">
                       <button
                         onClick={() => toggleTag(tag)}
                         style={{ 
-                          backgroundColor: isSelected ? tag.tagColor : 'transparent',
-                          borderColor: tag.tagColor,
-                          color: isSelected ? '#fff' : tag.tagColor
+                          backgroundColor: isSelected ? tagHex : 'transparent',
+                          borderColor: tagHex,
+                          color: isSelected ? '#fff' : tagHex
                         }}
                         className={`px-3 py-1.5 rounded-full text-xs font-bold border-2 transition-all flex items-center gap-1.5 ${
                           isSelected ? 'shadow-md scale-105' : 'hover:bg-slate-50'

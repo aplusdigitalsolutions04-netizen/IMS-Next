@@ -1,3 +1,4 @@
+import { recordShipmentAccount, useShipmentAccount } from "@/lib/courierShipmentAccounts";
 import { NextResponse } from "next/server";
 import { authenticateRequest, requireAuth } from "@/lib/auth";
 import { delhiveryRequest } from "@/lib/delhivery";
@@ -9,6 +10,7 @@ export const GET = withErrorHandling(async (request, { params }) => {
   const { waybill } = await params;
 
   if (!waybill?.trim()) return NextResponse.json({ message: "waybill is required." }, { status: 400 });
+  await useShipmentAccount(waybill);
 
   try {
     const result = await delhiveryRequest(`/api/v1/packages/json/?waybill=${encodeURIComponent(waybill.trim())}`);

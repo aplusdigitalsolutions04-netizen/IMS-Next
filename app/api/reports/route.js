@@ -62,6 +62,9 @@ export const GET = withErrorHandling(async (request) => {
            COALESCE(NULLIF(s.landingPrice,0), itv.purchasePrice, 0) * COALESCE(oi.quantity, 1) as landingPrice,
            o.platform AS firmName, o.orderid AS customerName, itv.variantName as modelName, s.serialNumber as serialValue,
            COALESCE(cat.categoryName, 'Printers') as category, 'Printers' as categoryGroup,
+           iim.itemName as itemName, bm.brandName as brandName, COALESCE(oi.quantity, 1) as qty,
+           o.guid as orderGuid, oic.itemCount as orderItemCount, co.name as companyLabel,
+           ol.courierPartner as courierPartner,
            o.invoiceFilename as invoiceFile, o.ewayBillFilename as ewayBillFile,
            -- commission/packagingCost/freightCharges are all stored once per
            -- order, but the Reports UI groups by order and SUMS each of
@@ -80,6 +83,8 @@ export const GET = withErrorHandling(async (request) => {
     LEFT JOIN inventoryitemvariant itv ON COALESCE(oi.itemVariantId, s.itemVariantId)=itv.itemVariantId
     LEFT JOIN inventoryitemmaster iim ON itv.itemId=iim.itemId
     LEFT JOIN inventorycategorymaster cat ON iim.categoryId=cat.categoryId
+    LEFT JOIN inventorybrandmaster bm ON iim.brandId=bm.brandId
+    LEFT JOIN companies co ON co.guid=o.companyGuid
     JOIN (SELECT orderGuid, COUNT(*) as itemCount FROM order_items GROUP BY orderGuid) oic ON oic.orderGuid = o.guid
     ${s2.w}
   `, s2.params);
@@ -91,15 +96,18 @@ export const GET = withErrorHandling(async (request) => {
            0 as sellingPrice, COALESCE(NULLIF(s.landingPrice,0), itv.purchasePrice, 0) as landingPrice,
            IFNULL(v.vendorFirmName,'Internal') as firmName,
            'Inventory Inward' as customerName, itv.variantName as modelName, s.serialNumber as serialValue,
-           COALESCE(cat.categoryName, 'Printers') as category, 'Printers' as categoryGroup, MAX(st.invoiceFile) as invoiceFile
+           COALESCE(cat.categoryName, 'Printers') as category, 'Printers' as categoryGroup, MAX(st.invoiceFile) as invoiceFile,
+           iim.itemName as itemName, bm.brandName as brandName, 1 as qty, co.name as companyLabel
     FROM inventorystockinserial s
     LEFT JOIN inventoryitemvariant itv ON s.itemVariantId=itv.itemVariantId
     LEFT JOIN inventoryitemmaster iim ON itv.itemId=iim.itemId
     LEFT JOIN inventorycategorymaster cat ON iim.categoryId=cat.categoryId
+    LEFT JOIN inventorybrandmaster bm ON iim.brandId=bm.brandId
+    LEFT JOIN companies co ON co.guid=s.companyGuid
     LEFT JOIN inventorystockindetail st_d ON s.stockInDetailId=st_d.stockInDetailId
     LEFT JOIN inventorystockin st ON st_d.stockInId=st.stockInId
     LEFT JOIN inventoryvendor v ON st.vendorId=v.vendorId
-    ${s3.w} GROUP BY s.guid,s.createdAt,s.landingPrice,itv.variantName,itv.purchasePrice,s.serialNumber,st.invoiceNo,v.vendorFirmName,cat.categoryName
+    ${s3.w} GROUP BY s.guid,s.createdAt,s.landingPrice,itv.variantName,itv.purchasePrice,s.serialNumber,st.invoiceNo,v.vendorFirmName,cat.categoryName,iim.itemName,bm.brandName,co.name
   `, s3.params);
 
   const s4 = buildWhere(" WHERE o.isDeleted=0", "o.issueDate", true, "o");
@@ -108,7 +116,10 @@ export const GET = withErrorHandling(async (request) => {
            'Stock Out' as status, 'Finalized' as logisticsStatus,
            COALESCE(NULLIF(o.sellingPrice,0),SUM(d.sellingPrice)) as sellingPrice,
            SUM(IFNULL(ivs.lastPurchaseRate,IFNULL(ivs.avgPurchaseRate,0))*d.issueQty) as landingPrice,
-           o.platformId as firmName, o.issuedBy as customerName,
+           o.platformId as firmName,
+           -- The Order ID column shows this. It used to be the person who issued the stock (their login email), so every
+           -- stock-out looked like it was named after a user. Use the order's own id; the issuer only if there is none.
+           COALESCE(NULLIF(o.orderId,''), NULLIF(o.refNo,''), o.issuedBy) as customerName,
            'Multiple Items' as modelName, 'NA' as serialValue, 'Stationery' as category,
            o.packingCost as packing, o.freightCost as freight, o.commission,
            o.invoiceFile
@@ -135,17 +146,18 @@ export const GET = withErrorHandling(async (request) => {
   // falls back to the old single-rate math only for a variant with no batch
   // rows at all (stock added before this table existed).
   const [statStock] = await mysqlPool.query(
-    `SELECT SUM(COALESCE(nsb.totalValue, ivs.availablePCS*IFNULL(NULLIF(ivs.lastPurchaseRate,0),IFNULL(ivs.avgPurchaseRate,0)))) as total
+    `SELECT COALESCE(cat.categoryName, 'Uncategorised') as category, SUM(COALESCE(nsb.totalValue, ivs.availablePCS*IFNULL(NULLIF(ivs.lastPurchaseRate,0),IFNULL(ivs.avgPurchaseRate,0)))) as total
      FROM inventoryvariantstock ivs
      JOIN inventoryitemvariant iv ON ivs.itemVariantId=iv.itemVariantId
      JOIN inventoryitemmaster im ON iv.itemId=im.itemId
+     LEFT JOIN inventorycategorymaster cat ON im.categoryId=cat.categoryId
      LEFT JOIN (
        SELECT itemVariantId, SUM(qtyRemaining * purchaseRate) as totalValue
        FROM inventorynonserializedbatch
        WHERE qtyRemaining > 0
        GROUP BY itemVariantId
      ) nsb ON ivs.itemVariantId = nsb.itemVariantId
-     WHERE iv.isDeleted=0 AND im.isTrackable=0${companyClause("iv")}`,
+     WHERE iv.isDeleted=0 AND im.isTrackable=0${companyClause("iv")} GROUP BY cat.categoryName`,
     companyParam
   );
   // Per-serial landingPrice is often left at 0 by the Stock-In finalize flow,
@@ -156,7 +168,7 @@ export const GET = withErrorHandling(async (request) => {
   // recently created serial's landing price (any status), then
   // inventoryvariantstock's purchase rates, then finally purchasePrice.
   const [printStock] = await mysqlPool.query(
-    `SELECT SUM(
+    `SELECT COALESCE(cat.categoryName, 'Uncategorised') as category, SUM(
        IFNULL(NULLIF(lp.avgLandingPrice, 0),
          IFNULL(NULLIF(lk.lastLandingPrice, 0),
            IFNULL(NULLIF(ivs.lastPurchaseRate, 0),
@@ -164,6 +176,8 @@ export const GET = withErrorHandling(async (request) => {
      ) as total
      FROM inventorystockinserial s
      JOIN inventoryitemvariant iv ON s.itemVariantId = iv.itemVariantId AND iv.isDeleted = 0
+     LEFT JOIN inventoryitemmaster iimx ON iv.itemId = iimx.itemId
+     LEFT JOIN inventorycategorymaster cat ON iimx.categoryId = cat.categoryId
      LEFT JOIN inventoryvariantstock ivs ON iv.itemVariantId = ivs.itemVariantId
      LEFT JOIN (
        SELECT itemVariantId, AVG(NULLIF(landingPrice, 0)) as avgLandingPrice FROM inventorystockinserial
@@ -176,17 +190,17 @@ export const GET = withErrorHandling(async (request) => {
          FROM inventorystockinserial WHERE isDeleted = 0
        ) ranked WHERE rn = 1
      ) lk ON s.itemVariantId = lk.itemVariantId
-     WHERE s.serialStatus = 'Available' AND s.isDeleted = 0${companyClause("s")}`,
+     WHERE s.serialStatus = 'Available' AND s.isDeleted = 0${companyClause("s")} GROUP BY cat.categoryName`,
     companyParam
   );
 
   const transactions = [...stationeryRows, ...printerRows, ...stockInRows, ...stockOutRows].sort((a, b) => new Date(b.dispatchDate) - new Date(a.dispatchDate));
+  const byCategory = {};
+  let printerTotal = 0, stationeryTotal = 0;
+  statStock.forEach((r) => { const v = Number(r.total || 0); byCategory[r.category] = (byCategory[r.category] || 0) + v; stationeryTotal += v; });
+  printStock.forEach((r) => { const v = Number(r.total || 0); byCategory[r.category] = (byCategory[r.category] || 0) + v; printerTotal += v; });
   return NextResponse.json({
     transactions,
-    stockSummary: {
-      total: Number(statStock[0]?.total || 0) + Number(printStock[0]?.total || 0),
-      printer: Number(printStock[0]?.total || 0),
-      stationery: Number(statStock[0]?.total || 0),
-    },
+    stockSummary: { total: printerTotal + stationeryTotal, printer: printerTotal, stationery: stationeryTotal, byCategory },
   });
 });

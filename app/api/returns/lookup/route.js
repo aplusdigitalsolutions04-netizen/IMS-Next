@@ -4,6 +4,7 @@ import { authenticateRequest, requireCompany, ApiError } from "@/lib/auth";
 import { authorizeReturns } from "@/lib/returnsAuth";
 import { mapDispatchRow } from "@/lib/helpers";
 import { withErrorHandling } from "@/lib/apiResponse";
+import { NEWEST_SERIAL_ORDER_SQL } from "@/lib/serialRules";
 
 export const GET = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
@@ -28,6 +29,7 @@ export const GET = withErrorHandling(async (request) => {
       ON r1.serialNumberGuid=r2.serialNumberGuid AND r1.returnDate=r2.maxDate AND r1.guid=r2.maxId
     ) lr ON s.guid=lr.serialNumberGuid
     WHERE s.serialNumber=? AND s.isDeleted=0 AND s.companyGuid=?
+    ORDER BY ${NEWEST_SERIAL_ORDER_SQL}
   `, [normalized, user.companyId]);
 
   if (!serials.length) throw new ApiError(404, "Serial not found");

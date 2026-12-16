@@ -1,3 +1,4 @@
+import { ensureContractPaymentAuthority } from "@/lib/contractPayAuth";
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { mysqlPool } from "@/lib/db";
@@ -6,6 +7,8 @@ import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { broadcastRealtimeEvent } from "@/lib/realtimeEvents";
 import { createNotification } from "@/lib/notifications";
 import { cleanContactNumber } from "@/lib/aiParse";
+import { startWorkflowForContract } from "@/lib/contractWorkflow";
+import { confirmHsn } from "@/lib/hsnSuggest";
 
 // Was gated on "orders" (copy-pasted from an Order Processing route) —
 // "orders" is a PROTECTED_EDIT_PERMISSIONS tab, so that silently also
@@ -28,6 +31,7 @@ export const GET = withErrorHandling(async (request) => {
   requirePermission(user, "contracts", "You do not have permission to access contracts.");
   authorize(user, "GET");
 
+  await ensureContractPaymentAuthority();
   const companyGuid = resolveScopedCompanyGuid(user, request);
   const clause = companyGuid ? "AND companyGuid = ?" : "";
   const params = companyGuid ? [companyGuid] : [];
@@ -68,10 +72,25 @@ export const GET = withErrorHandling(async (request) => {
     orderStatusByContractNumber = new Map(orderRows.map((o) => [o.orderid, o.status]));
   }
 
+  // The Contract Group each contract was saved into (a contract lives in at most one group), for the "Group" filter of the list.
+  // The group tables may not exist yet when groups were never used: then nobody is in a group.
+  const groupOf = new Map();
+  try {
+    const guids = rows.map((r) => r.guid);
+    if (guids.length > 0) {
+      const [groupRows] = await mysqlPool.query(
+        `SELECT r.sourceGuid, g.guid AS groupGuid, g.name AS groupName FROM contract_group_rows r JOIN contract_groups g ON g.guid = r.groupGuid
+          WHERE r.sourceType = 'contract' AND g.isDeleted = 0 AND r.sourceGuid IN (?)`, [guids]);
+      for (const g of groupRows) if (!groupOf.has(g.sourceGuid)) groupOf.set(g.sourceGuid, g);
+    }
+  } catch { /* no group tables yet */ }
+
   return NextResponse.json(rows.map((r) => ({
     ...r,
     hasDrivePdf: driveFilenames.has(r.pdfFilename),
     orderStatus: orderStatusByContractNumber.get(r.contractNumber) || null,
+    groupGuid: groupOf.get(r.guid)?.groupGuid || null,
+    groupName: groupOf.get(r.guid)?.groupName || null,
   })));
 });
 
@@ -86,7 +105,7 @@ export const POST = withErrorHandling(async (request) => {
     bidNumber, contractNumber, generatedDate, buyerContact, products, buyerEmail, buyerGstin,
     buyerAddress, deliveryStartAfter, deliveryCompletedBy, deliveryInstructions, ministry, department, organisation,
     officeZone, sellerCompany, sellerContact, sellerGstin, consigneeDesignation, consigneeEmail,
-    consigneeContact, consigneeAddress, pdfFilename, tokenUsage,
+    consigneeContact, consigneeAddress, pdfFilename, tokenUsage, paymentAuthorityEmail,
   } = body;
 
   if (!contractNumber || !String(contractNumber).trim()) {
@@ -112,6 +131,7 @@ export const POST = withErrorHandling(async (request) => {
     throw new ApiError(400, `An order already exists in Order Processing for Contract #${contractNumber.trim()} (status: ${existingOrder[0].status}) — this contract can't be uploaded again.`);
   }
 
+  await ensureContractPaymentAuthority();
   const guid = randomUUID();
   try {
     await mysqlPool.query(
@@ -120,8 +140,8 @@ export const POST = withErrorHandling(async (request) => {
         buyerAddress, deliveryStartAfter, deliveryCompletedBy, deliveryInstructions, ministry, department, organisation,
         officeZone, sellerCompany, sellerContact, sellerGstin, consigneeDesignation, consigneeEmail,
         consigneeContact, consigneeAddress, pdfFilename, aiPromptTokens, aiCompletionTokens, aiTotalTokens,
-        isDeleted, createdBy, modifiedBy
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)`,
+        paymentAuthorityEmail, isDeleted, createdBy, modifiedBy
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)`,
       [
         guid, user.companyId, bidNumber || null, contractNumber.trim(), generatedDate || null,
         cleanContactNumber(buyerContact) || null, products || null, buyerEmail || null, buyerGstin || null,
@@ -130,6 +150,7 @@ export const POST = withErrorHandling(async (request) => {
         sellerCompany || null, sellerContact || null, sellerGstin || null, consigneeDesignation || null,
         consigneeEmail || null, consigneeContact || null, consigneeAddress || null, pdfFilename || null,
         tokenUsage?.promptTokens ?? null, tokenUsage?.completionTokens ?? null, tokenUsage?.totalTokens ?? null,
+        String(paymentAuthorityEmail || "").trim() || null,
         user.username || user.fullName || "Unknown", user.username || user.fullName || "Unknown",
       ]
     );
@@ -139,6 +160,12 @@ export const POST = withErrorHandling(async (request) => {
   }
 
   broadcastRealtimeEvent(user.companyId, "contracts");
+
+  // The HSN codes on this contract count as confirmed (learned after 2 confirmations).
+  await confirmHsn(products);
+
+  // Starts the approval workflow if the admin has set one up in Workflow Setup (never fails the upload).
+  const workflowGuid = await startWorkflowForContract({ companyGuid: user.companyId, contractGuid: guid, contractNumber: contractNumber.trim(), user });
 
   await createNotification(mysqlPool, {
     targetRole: "Admin",
@@ -150,5 +177,5 @@ export const POST = withErrorHandling(async (request) => {
     companyGuid: user.companyId,
   });
 
-  return NextResponse.json({ message: "Contract saved", guid });
+  return NextResponse.json({ message: "Contract saved", guid, workflowStarted: !!workflowGuid });
 });

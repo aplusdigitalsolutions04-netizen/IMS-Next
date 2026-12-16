@@ -3,6 +3,8 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireCompany } from "@/lib/auth";
 import { authorizeWarranty } from "@/lib/warrantyAuth";
 import { withErrorHandling } from "@/lib/apiResponse";
+import { ensureEmailTemplatesAccountColumn } from "@/lib/emailAccountsMigration";
+import { forCompanySql, forCompanyParams } from "@/lib/emailTemplateCompanies";
 
 // Every active template available to this company, across all purposes —
 // used by the email-compose "Choose Template" step in Order Tracking. It's
@@ -16,12 +18,14 @@ export const GET = withErrorHandling(async (request) => {
   requireCompany(user);
   authorizeWarranty(user, "GET");
 
+  await ensureEmailTemplatesAccountColumn();
+  const mine = forCompanySql("email_templates");
   const [rows] = await mysqlPool.query(
     `SELECT guid, templateName, emailSubject, emailBody, purpose, emailAccountGuid
      FROM email_templates
-     WHERE isActive = 1 AND (companyGuid = ? OR companyGuid IS NULL)
-     ORDER BY (companyGuid = ?) DESC, purpose ASC, templateName ASC`,
-    [user.companyId, user.companyId]
+     WHERE isActive = 1 AND (${mine} OR companyGuid IS NULL)
+     ORDER BY ${mine} DESC, purpose ASC, templateName ASC`,
+    [...forCompanyParams(user.companyId), ...forCompanyParams(user.companyId)]
   );
   return NextResponse.json({ data: rows });
 });

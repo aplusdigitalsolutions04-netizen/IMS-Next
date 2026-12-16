@@ -5,6 +5,7 @@ import { authorizeSerials as authorize } from "@/lib/serialsAuth";
 import { logUserActivity } from "@/lib/helpers";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { ensureDeletedByColumns } from "@/lib/deletedItemsMigration";
+import { HOLDING_SQL } from "@/lib/serialRules";
 
 export const PUT = withErrorHandling(async (request, { params }) => {
   const user = await authenticateRequest(request);
@@ -17,7 +18,7 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   const godownGuid = body.godownGuid || body.warehouseGuid || null;
 
   if (value) {
-    const [dup] = await mysqlPool.query("SELECT guid FROM inventorystockinserial WHERE serialNumber=? AND guid!=? AND isDeleted=0 AND companyGuid=?", [value, id, user.companyId]);
+    const [dup] = await mysqlPool.query(`SELECT guid FROM inventorystockinserial WHERE serialNumber=? AND guid!=? AND isDeleted=0 AND companyGuid=? AND ${HOLDING_SQL}`, [value, id, user.companyId]);
     if (dup.length > 0) throw new ApiError(400, "Serial exists!");
   }
   const [result] = await mysqlPool.query(

@@ -47,7 +47,9 @@ services:
       - "3011:3011"
     volumes:
       - uploads_data:/app/uploads
+      - whatsapp_session:/app/.wwebjs_auth
 
 volumes:
   mysql_data:
   uploads_data:
+  whatsapp_session:

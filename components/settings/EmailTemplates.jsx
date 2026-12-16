@@ -9,10 +9,11 @@ import LogoText from "@/components/common/LogoText";
 import RichTextEditor from "@/components/settings/RichTextEditor";
 import EmailHtmlPreview from "@/components/common/EmailHtmlPreview";
 import { bodyAsHtml, htmlIsEmpty } from "@/lib/emailHtml";
+import { useCanDelete } from "@/lib/client/useCanDelete";
 
 const EMPTY_FORM = {
   guid: null,
-  companyGuid: "",
+  companyGuids: [], // empty = all companies
   purpose: "general",
   templateName: "",
   emailSubject: "",
@@ -31,7 +32,18 @@ const EMPTY_FORM = {
 // auto-filled for you, so it's worth knowing before inventing a new one.
 const VARIABLE_GROUPS = [
   { title: "Company", vars: [
+    { name: "COMPANY_NAME", label: "Company name (the order's company)" },
     { name: "COMPANY_LOGO", label: "Company Logo (image)" },
+  ] },
+  { title: "Sender", vars: [
+    { name: "USER_NAME", label: "Name of the user sending the mail" },
+    { name: "USERNAME", label: "Username of the sender (same as the name)" },
+    { name: "FROM_EMAIL", label: "Email address the mail is sent from" },
+  ] },
+  { title: "Reminder (purpose: Reminder)", vars: [
+    { name: "ORIGINAL_SUBJECT", label: "Subject of the mail being reminded" },
+    { name: "SENT_DATE", label: "Date that mail was sent" },
+    { name: "TO_EMAIL", label: "Who it was sent to" },
   ] },
   { title: "Order & Invoice", vars: [
     { name: "ORDER_ID", label: "Order No." },
@@ -88,7 +100,6 @@ const VARIABLE_GROUPS = [
     { name: "PURCHASE_DATE", label: "Purchase Date" },
   ] },
   { title: "Company & Other", vars: [
-    { name: "COMPANY_NAME", label: "Company Name" },
     { name: "COMMISSION", label: "Commission" },
     { name: "ORDER_REMARKS", label: "Order Remarks" },
   ] },
@@ -120,11 +131,13 @@ const parseAttachments = (raw) => {
 };
 
 export default function EmailTemplates({ formFor } = {}) {
+  const canDelete = useCanDelete("emailTemplates");
   const router = useRouter();
   const [formReady, setFormReady] = useState(false);
   const [formMissing, setFormMissing] = useState(false);
   const [templates, setTemplates] = useState([]);
   const [companies, setCompanies] = useState([]);
+  const [companySearch, setCompanySearch] = useState("");
   const [purposes, setPurposes] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -189,7 +202,7 @@ export default function EmailTemplates({ formFor } = {}) {
   const initEdit = (tpl) => {
     setForm({
       guid: tpl.guid,
-      companyGuid: tpl.companyGuid || "",
+      companyGuids: tpl.companyGuids || (tpl.companyGuid ? [tpl.companyGuid] : []),
       purpose: tpl.purpose,
       templateName: tpl.templateName,
       emailSubject: tpl.emailSubject,
@@ -294,7 +307,7 @@ export default function EmailTemplates({ formFor } = {}) {
     }
     setSaving(true);
     try {
-      const payload = { ...form, companyGuid: form.companyGuid || null };
+      const payload = { ...form, companyGuids: form.companyGuids, companyGuid: form.companyGuids[0] || null };
       if (form.guid) {
         await api.put(`/email-templates/${form.guid}`, payload);
       } else {
@@ -330,6 +343,11 @@ export default function EmailTemplates({ formFor } = {}) {
   const purposeLabel = (key) => purposes.find((p) => p.purposeKey === key)?.label || key;
 
   const SAMPLE_DATA = {
+    USER_NAME: "Himanshi",
+    USERNAME: "Himanshi",
+    SENDER_NAME: "Himanshi",
+    FROM_EMAIL: "sales@yourcompany.com",
+    SENDER_EMAIL: "sales@yourcompany.com",
     CUSTOMER_NAME: "Ministry of Finance",
     CONSIGNEE_NAME: "Ministry of Finance",
     ORDER_ID: "GEMC-511687780612696",
@@ -484,18 +502,55 @@ export default function EmailTemplates({ formFor } = {}) {
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">Company</label>
-                  <select
-                    value={form.companyGuid}
-                    onChange={(e) => handleField("companyGuid", e.target.value)}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-100"
+                <div className="col-span-2">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide">Companies</label>
+                    {companies.length > 0 && (
+                      <div className="flex items-center gap-3 text-[11px] font-semibold">
+                        <button type="button" onClick={() => handleField("companyGuids", companies.map((c) => c.guid))} className="text-indigo-600 hover:underline">Select all</button>
+                        <button type="button" onClick={() => handleField("companyGuids", [])} className="text-slate-500 hover:underline">Clear</button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* All companies is its own choice: nothing ticked below = every company */}
+                  <button
+                    type="button"
+                    onClick={() => handleField("companyGuids", [])}
+                    className={`w-full flex items-center gap-2 text-left rounded-xl border px-3 py-2 text-sm font-semibold transition-colors ${form.companyGuids.length === 0 ? "bg-indigo-50 border-indigo-300 text-indigo-700" : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"}`}
                   >
-                    <option value="">All Companies (default)</option>
-                    {companies.map((c) => (
-                      <option key={c.guid} value={c.guid}>{c.name}</option>
-                    ))}
-                  </select>
+                    <span className={`w-4 h-4 rounded border flex items-center justify-center text-[10px] ${form.companyGuids.length === 0 ? "bg-indigo-600 border-indigo-600 text-white" : "border-slate-300"}`}>{form.companyGuids.length === 0 ? "✓" : ""}</span>
+                    All companies
+                    <span className="ml-auto text-[11px] font-normal text-slate-400">shown in every company</span>
+                  </button>
+
+                  {companies.length > 6 && (
+                    <input
+                      value={companySearch}
+                      onChange={(e) => setCompanySearch(e.target.value)}
+                      placeholder="Search companies…"
+                      className="w-full mt-2 bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-100"
+                    />
+                  )}
+                  <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-60 overflow-y-auto pr-1">
+                    {companies.filter((c) => c.name.toLowerCase().includes(companySearch.trim().toLowerCase())).map((c) => {
+                      const on = form.companyGuids.includes(c.guid);
+                      return (
+                        <label key={c.guid} className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-sm cursor-pointer transition-colors ${on ? "bg-indigo-50 border-indigo-300 text-indigo-700 font-semibold" : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"}`}>
+                          <input
+                            type="checkbox"
+                            checked={on}
+                            onChange={(e) => handleField("companyGuids", e.target.checked ? [...form.companyGuids, c.guid] : form.companyGuids.filter((g) => g !== c.guid))}
+                            className="accent-indigo-600 shrink-0"
+                          />
+                          <span className="truncate" title={c.name}>{c.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1.5">
+                    {form.companyGuids.length === 0 ? "Shown in every company." : `Shown only in the ${form.companyGuids.length} selected compan${form.companyGuids.length === 1 ? "y" : "ies"}.`}
+                  </p>
                 </div>
               </div>
 
@@ -643,83 +698,81 @@ export default function EmailTemplates({ formFor } = {}) {
   }
 
   return (
-    <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-6">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h2 className="text-xl font-black text-slate-800 flex items-center gap-2.5">
-            <FileText className="text-indigo-600" size={24} /> Email Templates
-          </h2>
-          <p className="text-sm text-slate-400 mt-1">
-            Subject &amp; body templates per company and purpose, with {"{{PLACEHOLDER}}"} substitution — used automatically when a feature sends that purpose&apos;s email.
-          </p>
+    <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+      <style>{`@keyframes tplRise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}@keyframes tplFade{from{opacity:0}to{opacity:1}}@keyframes tplPop{from{opacity:0;transform:translateY(20px) scale(.98)}to{opacity:1;transform:none}}`}</style>
+      <div className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-slate-200">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="grid h-10 w-10 place-items-center rounded-xl bg-indigo-600 text-white shrink-0"><FileText size={18} /></span>
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold text-slate-900 leading-tight">Email templates</h2>
+            <p className="text-xs text-slate-500">Subject and body per company and purpose, with {"{{PLACEHOLDER}}"} values filled in when a mail is sent.</p>
+          </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex-1" />
         <button
           onClick={() => setShowPurposes(true)}
-          className="bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2"
+          className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
         >
-          <Tags size={16} /> Manage Purposes
+          <Tags size={15} /> Manage purposes
         </button>
         <button
           onClick={openNew}
-          className="bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-md shadow-indigo-100"
+          className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 active:scale-[.98]"
         >
-          <Plus size={16} /> New Template
+          <Plus size={16} /> New template
         </button>
-        </div>
       </div>
 
-      {loading ? (
-        <div className="flex justify-center py-12">
-          <Loader2 className="animate-spin text-indigo-600" size={26} />
-        </div>
-      ) : templates.length === 0 ? (
-        <div className="text-center py-12 text-slate-400 text-sm">
-          No templates configured yet — features that send email will build their own subject/body unless a template is set here.
-        </div>
-      ) : (
-        <div className="overflow-x-auto rounded-2xl border border-slate-200">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200">
-                <th className="p-3 text-xs font-black text-slate-500 uppercase whitespace-nowrap">Name</th>
-                <th className="p-3 text-xs font-black text-slate-500 uppercase whitespace-nowrap">Purpose</th>
-                <th className="p-3 text-xs font-black text-slate-500 uppercase whitespace-nowrap">Company</th>
-                <th className="p-3 text-xs font-black text-slate-500 uppercase whitespace-nowrap">Subject</th>
-                <th className="p-3 text-xs font-black text-slate-500 uppercase whitespace-nowrap">Status</th>
-                <th className="p-3 text-xs font-black text-slate-500 uppercase whitespace-nowrap">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {templates.map((tpl) => (
-                <tr key={tpl.guid} className="hover:bg-slate-50">
-                  <td className="p-3 font-bold text-slate-700 whitespace-nowrap">{tpl.templateName}</td>
-                  <td className="p-3 whitespace-nowrap">
-                    <span className="px-2 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-600">{purposeLabel(tpl.purpose)}</span>
-                  </td>
-                  <td className="p-3 whitespace-nowrap text-slate-600">{tpl.companyName || <span className="text-slate-400">All companies</span>}</td>
-                  <td className="p-3 max-w-[260px] truncate text-slate-500" title={tpl.emailSubject}>{tpl.emailSubject}</td>
-                  <td className="p-3 whitespace-nowrap">
-                    <span className={`px-2 py-1 rounded-full text-xs font-bold ${tpl.isActive ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
+      <div className="p-5 bg-slate-50/60">
+        {loading ? (
+          <div className="space-y-2">
+            {[0, 1, 2, 3].map((i) => <div key={i} className="h-16 animate-pulse rounded-xl border border-slate-200 bg-white" />)}
+          </div>
+        ) : templates.length === 0 ? (
+          <div className="grid place-items-center py-16 text-center">
+            <div>
+              <FileText size={34} className="mx-auto mb-3 text-slate-300" />
+              <p className="text-sm font-semibold text-slate-700">No templates yet</p>
+              <p className="mt-1 text-xs text-slate-400 max-w-sm">Features that send email will build their own subject and body until a template is set here.</p>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {templates.map((tpl, i) => (
+              <div
+                key={tpl.guid}
+                onClick={() => openEdit(tpl)}
+                style={{ animation: "tplRise .35s ease both", animationDelay: `${Math.min(i, 12) * 35}ms` }}
+                className="group flex cursor-pointer items-center gap-4 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm transition hover:border-indigo-300 hover:shadow-md"
+              >
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-indigo-50 text-indigo-600"><FileText size={18} /></span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="truncate text-sm font-semibold text-slate-900">{tpl.templateName}</p>
+                    <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700">{purposeLabel(tpl.purpose)}</span>
+                    <span className={"inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium " + (tpl.isActive ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500")}>
+                      <span className={"h-1.5 w-1.5 rounded-full " + (tpl.isActive ? "bg-emerald-500" : "bg-slate-400")} />
                       {tpl.isActive ? "Active" : "Inactive"}
                     </span>
-                  </td>
-                  <td className="p-3 whitespace-nowrap">
-                    <div className="flex items-center gap-2">
-                      <button onClick={() => openEdit(tpl)} className="text-indigo-500 hover:text-indigo-700" title="Edit">
-                        <Pencil size={16} />
-                      </button>
-                      <button onClick={() => handleDelete(tpl)} className="text-rose-500 hover:text-rose-700" title="Delete">
-                        <Trash2 size={16} />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+                  </div>
+                  <p className="mt-0.5 truncate text-xs text-slate-500" title={tpl.emailSubject}>{tpl.emailSubject || "(no subject)"}</p>
+                  <p className="mt-0.5 truncate text-[11px] text-slate-400">{tpl.companyNames?.length ? tpl.companyNames.join(", ") : "All companies"}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                  <button onClick={() => openEdit(tpl)} className="inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-indigo-700" title="Edit">
+                    <Pencil size={13} /> Edit
+                  </button>
+                  {canDelete && (
+                    <button onClick={() => handleDelete(tpl)} className="rounded-md p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600" title="Delete">
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {showPurposes && (
         <ManagePurposesModal purposes={purposes} onClose={() => setShowPurposes(false)} onChanged={load} />
@@ -773,7 +826,7 @@ function ManagePurposesModal({ purposes, onClose, onChanged }) {
   };
 
   return (
-    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-4">
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden max-h-[85vh] flex flex-col">
         <div className="flex items-center justify-between p-4 border-b border-slate-200 shrink-0">
           <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">

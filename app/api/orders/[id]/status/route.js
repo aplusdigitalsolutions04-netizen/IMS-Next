@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, authorizeOrdersRequest, requireCompany, ApiError } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
+import { recordOrderEvent } from "@/lib/orderEvents";
 
 export const PUT = withErrorHandling(async (request, { params }) => {
   const user = await authenticateRequest(request);
@@ -20,6 +21,12 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   } else {
     await mysqlPool.query("UPDATE orders SET status=? WHERE guid=? AND isDeleted=0 AND companyGuid=?", [status, orderGuid, user.companyId]);
   }
+  recordOrderEvent({
+    companyGuid: user.companyId, orderGuid, actor: user.username || user.fullName,
+    type: status === "Order Cancelled" ? "cancelled" : "status_changed",
+    title: status === "Order Cancelled" ? "Order cancelled" : "Status changed",
+    detail: status === "Order Cancelled" ? (reason || "No reason") : `Changed to ${status}`,
+  });
   if (clearLogistics) {
     await mysqlPool.query("UPDATE order_logistics SET logisticsStatus=NULL, trackingId=NULL WHERE orderGuid=? AND companyGuid=?", [orderGuid, user.companyId]);
   } else {

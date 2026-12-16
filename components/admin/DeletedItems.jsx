@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { RotateCcw, ShieldAlert, Search, Loader2, Trash2, ShoppingCart, FileText, Package, Hash, X, ChevronLeft, ChevronRight } from "lucide-react";
 import Swal from "sweetalert2";
 import { deletedItemsService } from "@/lib/services/deletedItemsService";
+import Pagination from "@/components/common/Pagination";
 
 const TABS = [
   { key: "orders", label: "Orders", icon: ShoppingCart },
@@ -274,18 +275,7 @@ export default function DeletedItems({ currentUser, hasPermission }) {
       </div>
 
       {rows.length > 0 && (
-        <div className="flex items-center justify-between mt-4 text-xs text-slate-500">
-          <span>Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, rows.length)} of {rows.length}</span>
-          <div className="flex items-center gap-1">
-            <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={safePage <= 1} className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-200">
-              <ChevronLeft size={16} />
-            </button>
-            <span className="px-3 font-bold text-slate-600">Page {safePage} of {totalPages}</span>
-            <button onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={safePage >= totalPages} className="p-1.5 rounded-lg hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-200">
-              <ChevronRight size={16} />
-            </button>
-          </div>
-        </div>
+        <Pagination currentPage={safePage} pageSize={PAGE_SIZE} totalRecords={rows.length} onPageChange={setPage} />
       )}
 
       <RestoreModal target={restoreTarget} onClose={closeRestore} onConfirm={handleConfirmRestore} submitting={restoring} />

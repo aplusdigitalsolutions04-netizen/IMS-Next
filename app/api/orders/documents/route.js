@@ -22,7 +22,8 @@ export const DELETE = withErrorHandling(async (request) => {
   const [result] = await mysqlPool.query("DELETE FROM orderdocuments WHERE filename=?", [safeFilename]);
   if (!result.affectedRows) throw new ApiError(404, "Document not found");
 
-  await deleteUploadedFile(safeFilename);
+  // The record is gone; removing the stored file (local disk / Google Drive) can be slow, so it is not waited for.
+  deleteUploadedFile(safeFilename).catch(() => {});
 
   return NextResponse.json({ message: "Document deleted" });
 });

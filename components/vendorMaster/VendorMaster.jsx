@@ -28,9 +28,11 @@ export default function VendorMaster() {
       title="Vendor Master"
       subtitle="Manage your vendors and suppliers"
       entityLabel="Vendor"
+      searchable
       listEndpoint="/Inventory/GetVendorList"
       saveEndpoint="/Inventory/SaveOrUpdateVendor"
       deleteEndpoint="/Inventory/DeleteVendor"
+      deleteKey="vendor"
       idKey="vendorId"
       requiredMessage="Please enter vendor firm name"
       deleteConfirm={{ text: "Vendor will be disabled" }}

@@ -35,6 +35,17 @@ const EMPTY_FORM = {
   assignedTo: [], relatedType: "", relatedId: "", tags: [],
 };
 
+// Tasks made by the Contract Approval Workflow are titled "Contract #123 - Stage name" or "Stage name - Contract #123".
+// The list shows the job itself first and the contract number as a small line under it.
+const splitTitle = (title) => {
+  const t = String(title || "");
+  let m = t.match(/^(Contract #\S+) - (.+)$/);
+  if (m) return { main: m[2], sub: m[1] };
+  m = t.match(/^(.+) - (Contract #\S+)$/);
+  if (m) return { main: m[1], sub: m[2] };
+  return { main: t, sub: "" };
+};
+
 const fmtDate = (v) => {
   if (!v) return null;
   const d = new Date(v);
@@ -56,12 +67,25 @@ const toInputDateTime = (v) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
+// Highlight a task whose deadline is within the next 2 days (and not yet past, not done).
+const SOON_MS = 2 * 86400000;
+const isDueSoon = (t) => {
+  if (!t || t.isDone || t.effectiveStatus === "Overdue" || !t.deadline) return false;
+  const d = new Date(String(t.deadline).replace(" ", "T"));
+  if (isNaN(d.getTime())) return false;
+  const left = d.getTime() - Date.now();
+  return left > 0 && left <= SOON_MS;
+};
+
 export default function Tasks({ currentUser }) {
   const isAdmin = currentUser?.role === "Admin";
   const canAssign = isAdmin || !!currentUser?.allow_assign_tasks;
 
   const [scope, setScope] = useState("mine");
+  // Tasks the Contract Approval Workflow created for a stage (they carry workflowStepGuid) can be shown on their own.
+  const [onlyWorkflow, setOnlyWorkflow] = useState(false);
   const [tasks, setTasks] = useState([]);
+  const shownTasks = onlyWorkflow ? tasks.filter((t) => t.workflowStepGuid) : tasks;
   const [loading, setLoading] = useState(true);
   const [assignees, setAssignees] = useState([]);
   const [relatedTypes, setRelatedTypes] = useState([]);
@@ -372,7 +396,8 @@ export default function Tasks({ currentUser }) {
         )}
       </div>
 
-      <div className="flex gap-3 bg-slate-100 p-1 rounded-xl w-fit mb-6">
+      <div className="flex flex-wrap items-center gap-4 mb-6">
+      <div className="flex gap-3 bg-slate-100 p-1 rounded-xl w-fit">
         <button
           onClick={() => setScope("mine")}
           className={`px-5 py-2 rounded-lg text-sm font-bold transition-all ${scope === "mine" ? "bg-white text-indigo-700 shadow-sm" : "text-slate-600 hover:text-slate-800"}`}
@@ -396,10 +421,15 @@ export default function Tasks({ currentUser }) {
           </>
         )}
       </div>
+      <label className="flex items-center gap-2 text-sm font-semibold text-slate-600 cursor-pointer">
+        <input type="checkbox" checked={onlyWorkflow} onChange={(e) => setOnlyWorkflow(e.target.checked)} className="h-4 w-4 rounded border-slate-300 text-indigo-600" />
+        Contract workflow tasks only
+      </label>
+      </div>
 
       {loading ? (
         <div className="flex justify-center py-16"><Loader2 className="animate-spin text-indigo-500" size={28} /></div>
-      ) : tasks.length === 0 ? (
+      ) : shownTasks.length === 0 ? (
         <div className="text-center py-16 text-slate-400 font-medium">No tasks here.</div>
       ) : (
         <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-sm">
@@ -418,21 +448,28 @@ export default function Tasks({ currentUser }) {
                 </tr>
               </thead>
               <tbody>
-                {tasks.map((t, idx) => {
+                {shownTasks.map((t, idx) => {
                   const overdue = t.effectiveStatus === "Overdue";
+                  const soon = isDueSoon(t);
                   const mine = isMineTask(t);
                   return (
                     <tr
                       key={t.guid}
                       onClick={() => setSelectedTask(t)}
-                      className={`border-b border-slate-100 cursor-pointer transition-colors hover:bg-indigo-50/50 ${overdue ? "bg-rose-50/40" : ""}`}
+                      className={`border-b border-slate-100 cursor-pointer transition-colors hover:bg-indigo-50/50 ${overdue ? "bg-rose-50/40" : soon ? "bg-amber-50 shadow-[inset_3px_0_0_0_#f59e0b]" : ""}`}
                     >
                       <td className="py-3 px-4 text-xs font-black text-slate-400">{idx + 1}</td>
                       <td className="py-3 px-4 max-w-[280px]">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-bold text-slate-800 truncate">{t.title}</span>
+                          <span className="font-bold text-slate-800 truncate" title={t.title}>{splitTitle(t.title).main}</span>
                           {t.attachmentFilename && <Paperclip size={12} className="text-indigo-500 shrink-0" />}
+                          {t.workflowStepGuid && (
+                            <a href="/contractWorkflow" onClick={(e) => e.stopPropagation()} className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100">
+                              Contract workflow
+                            </a>
+                          )}
                         </div>
+                        {splitTitle(t.title).sub && <p className="mt-0.5 text-[11px] font-semibold text-slate-400 truncate">{splitTitle(t.title).sub}</p>}
                         {(t.tags || []).length > 0 && (
                           <div className="flex flex-wrap gap-1 mt-1">
                             {t.tags.map((tag) => (
@@ -452,11 +489,14 @@ export default function Tasks({ currentUser }) {
                       <td className="py-3 px-4">
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${PRIORITY_STYLE[t.priority]}`}>{t.priority}</span>
                       </td>
-                      <td className={`py-3 px-4 text-xs font-semibold whitespace-nowrap ${overdue ? "text-rose-600 font-bold" : "text-slate-600"}`}>
+                      <td className={`py-3 px-4 text-xs font-semibold whitespace-nowrap ${overdue ? "text-rose-600 font-bold" : soon ? "text-amber-700 font-bold" : "text-slate-600"}`}>
                         {fmtDate(t.deadline) || "—"}
+                        {soon && <span className="ml-2 rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-black uppercase text-amber-900">Due soon</span>}
                       </td>
                       <td className="py-3 px-4 text-xs font-semibold text-indigo-600 whitespace-nowrap">
-                        {t.relatedType && t.relatedId ? (
+                        {t.workflowStepGuid ? (
+                          <a href="/contractWorkflow" onClick={(e) => e.stopPropagation()} className="flex items-center gap-1 hover:underline"><ExternalLink size={12} /> Open in Contract Workflow</a>
+                        ) : t.relatedType && t.relatedId ? (
                           <span className="flex items-center gap-1"><ExternalLink size={12} /> {t.relatedType}: {t.relatedId}</span>
                         ) : "—"}
                       </td>
@@ -508,6 +548,7 @@ export default function Tasks({ currentUser }) {
       {selectedTask && (() => {
         const t = selectedTask;
         const overdue = t.effectiveStatus === "Overdue";
+        const soon = isDueSoon(t);
         const mine = isMineTask(t);
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setSelectedTask(null)}>
@@ -563,7 +604,7 @@ export default function Tasks({ currentUser }) {
                 </div>
                 <div>
                   <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Deadline</p>
-                  <p className={`text-sm font-semibold ${overdue ? "text-rose-600" : "text-slate-700"}`}>{fmtDate(t.deadline) || "No deadline"}</p>
+                  <p className={`text-sm font-semibold ${overdue ? "text-rose-600" : soon ? "text-amber-700" : "text-slate-700"}`}>{fmtDate(t.deadline) || "No deadline"}{soon ? " (due soon)" : ""}</p>
                 </div>
                 <div>
                   <p className="text-[11px] font-bold text-slate-400 uppercase mb-1">Created</p>
@@ -629,8 +670,9 @@ export default function Tasks({ currentUser }) {
       })()}
 
       {showForm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-5xl p-6 max-h-[92vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-black/40">
+          {/* Opens as a side drawer, the same size as the Billing / Dispatch / Installation drawers */}
+          <div className="bg-white ml-auto h-full w-full max-w-6xl shadow-2xl overflow-y-auto p-6 animate-in slide-in-from-right duration-300">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-black text-slate-800">{editingGuid ? "Edit Task" : "New Task"}</h3>
               <button onClick={() => setShowForm(false)} className="p-1.5 hover:bg-slate-100 rounded-lg"><X size={18} /></button>
@@ -821,7 +863,7 @@ export default function Tasks({ currentUser }) {
               </div>
             </div>
 
-            <div className="flex justify-end gap-3 mt-5 pt-4 border-t border-slate-100">
+            <div className="flex justify-end gap-3 mt-5 pt-4 border-t border-slate-100 sticky bottom-0 bg-white pb-1">
               <button onClick={() => setShowForm(false)} className="px-5 py-2 font-bold text-slate-600 hover:bg-slate-100 rounded-xl">Cancel</button>
               <button
                 onClick={handleSubmit}

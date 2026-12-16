@@ -21,6 +21,12 @@ export const GET = withErrorHandling(async (request) => {
     params.push(user.id, String(user.id));
   }
 
+  // only the working company's mail (see the inbox list)
+  if (user.companyId) {
+    clause += " AND (COALESCE(m.companyGuid, a.companyGuid) = ? OR COALESCE(m.companyGuid, a.companyGuid) IS NULL)";
+    params.push(user.companyId);
+  }
+
   const [[counts]] = await mysqlPool.query(
     `SELECT COUNT(*) AS total,
             COALESCE(SUM(m.isRead = 0), 0) AS unread,

@@ -70,6 +70,44 @@
   }
 }
 
+@keyframes otp-pop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.8);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes otp-shake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+
+  20%,
+  60% {
+    transform: translate3d(-7px, 0, 0);
+  }
+
+  40%,
+  80% {
+    transform: translate3d(7px, 0, 0);
+  }
+}
+
+.animate-otp-pop {
+  animation: otp-pop 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+.animate-otp-shake {
+  animation: otp-shake 0.45s ease-in-out;
+}
+
 .animate-page-enter {
   animation: fade-up 0.52s cubic-bezier(0.22, 1, 0.36, 1);
   animation-fill-mode: both;
@@ -202,3 +240,243 @@ html.dark * {
 .option-scroll::-webkit-scrollbar-thumb:hover {
   background-color: #a5b4fc;
 }
+
+/* Dashboard number cards: fade and rise in one after another */
+@keyframes kpi-rise { 0% { opacity: 0; transform: translateY(14px) } 100% { opacity: 1; transform: none } }
+.kpi-rise { animation: kpi-rise .5s cubic-bezier(.2,.8,.2,1) both }
+@media (prefers-reduced-motion: reduce) { .kpi-rise { animation: none } }
+
+/* page-cards: on every page, cards fade and rise in one after another, and the first rows of a table slide in
+   (the same feel as the Dashboard). Pure CSS, nothing in the pages changes. To undo, delete this block. */
+@keyframes page-row-in { 0% { opacity: 0; transform: translateY(6px) } 100% { opacity: 1; transform: none } }
+.page-enter :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, .bg-slate-50):not(.kpi-rise):not(.nd-rise):not([class*="animate-"]) {
+  animation: kpi-rise .5s cubic-bezier(.2, .8, .2, 1) backwards;
+}
+.page-enter :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, .bg-slate-50):not(.kpi-rise):not(.nd-rise):not([class*="animate-"]):nth-child(2) { animation-delay: 60ms }
+.page-enter :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, .bg-slate-50):not(.kpi-rise):not(.nd-rise):not([class*="animate-"]):nth-child(3) { animation-delay: 120ms }
+.page-enter :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, .bg-slate-50):not(.kpi-rise):not(.nd-rise):not([class*="animate-"]):nth-child(4) { animation-delay: 180ms }
+.page-enter :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, .bg-slate-50):not(.kpi-rise):not(.nd-rise):not([class*="animate-"]):nth-child(5) { animation-delay: 240ms }
+.page-enter :is(.rounded-xl, .rounded-2xl, .rounded-3xl):is(.bg-white, .bg-slate-50):not(.kpi-rise):not(.nd-rise):not([class*="animate-"]):nth-child(n+6) { animation-delay: 300ms }
+.page-enter tbody tr:nth-child(-n+12) { animation: page-row-in .4s ease-out backwards }
+.page-enter tbody tr:nth-child(2) { animation-delay: 30ms }
+.page-enter tbody tr:nth-child(3) { animation-delay: 60ms }
+.page-enter tbody tr:nth-child(4) { animation-delay: 90ms }
+.page-enter tbody tr:nth-child(5) { animation-delay: 120ms }
+.page-enter tbody tr:nth-child(6) { animation-delay: 150ms }
+.page-enter tbody tr:nth-child(n+7) { animation-delay: 180ms }
+@media (prefers-reduced-motion: reduce) {
+  /* only the page-enter effect added above is switched off; a card with its own animate-* class keeps it (it starts at opacity 0) */
+  .page-enter :is(.rounded-xl, .rounded-2xl, .rounded-3xl):not([class*="animate-"]), .page-enter tbody tr { animation: none !important }
+}
+
+/* A popup, drawer or toast that is `fixed` must sit on the screen edge. When it is a direct child of a `space-y-*` / `space-x-*`
+   container, Tailwind gives it a margin like any sibling, which pushed it a few pixels down/right (a gap above the dimmed
+   backdrop). Fixed elements ignore that spacing. */
+[class*="space-y-"] > .fixed { margin-top: 0 !important; margin-bottom: 0 !important; }
+[class*="space-x-"] > .fixed { margin-left: 0 !important; margin-right: 0 !important; }
+
+/* Update Logistics (Dispatch) sits in the order drawer: its fields were sized for a full page. This brings the text and fields
+   down to the size used in Process Billing. Only inside an element with this class. */
+.ims-compact input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.ims-compact select,
+.ims-compact textarea { font-size: 12px !important; line-height: 16px !important; padding-top: .45rem !important; padding-bottom: .45rem !important; border-radius: .5rem !important; }
+.ims-compact label { font-size: 11px; }
+.ims-compact .text-sm { font-size: 12px; line-height: 16px; }
+.ims-compact .text-base { font-size: 13px; line-height: 18px; }
+.ims-compact form button { font-size: 12px; }
+
+/* =====================================================================================================================
+   Drawers: every BIG popup (card max-w-lg or wider) opens as a right-side drawer with one shared look, the same as the
+   Billing / Dispatch / Installation order drawers. Small dialogs (max-w-md and smaller: confirmations, quick-add, previews)
+   stay in the middle. An overlay marked data-no-drawer is left alone (the drawers that are already built that way).
+   To undo, delete this block.
+   ===================================================================================================================== */
+@keyframes drawer-in { from { transform: translateX(40px); opacity: 0 } to { transform: none; opacity: 1 } }
+@keyframes drawer-fade { from { opacity: 0 } to { opacity: 1 } }
+
+.fixed.inset-0:not([data-no-drawer]):has(> :is([class*="max-w-lg"], [class*="max-w-xl"], [class*="max-w-2xl"], [class*="max-w-3xl"], [class*="max-w-4xl"], [class*="max-w-5xl"], [class*="max-w-6xl"], [class*="max-w-7xl"])) {
+  display: flex !important;
+  justify-content: flex-end !important;
+  align-items: stretch !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  animation: drawer-fade .2s ease-out both;
+}
+.fixed.inset-0:not([data-no-drawer]) > :is([class*="max-w-lg"], [class*="max-w-xl"], [class*="max-w-2xl"], [class*="max-w-3xl"], [class*="max-w-4xl"], [class*="max-w-5xl"], [class*="max-w-6xl"], [class*="max-w-7xl"]) {
+  height: 100% !important;
+  max-height: 100% !important;
+  width: 100% !important;
+  max-width: 72rem !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  overflow-y: auto !important;
+  animation: drawer-in .3s cubic-bezier(.22, 1, .36, 1) both;
+  box-shadow: -12px 0 40px rgba(15, 23, 42, .25) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .fixed.inset-0:not([data-no-drawer]), .fixed.inset-0:not([data-no-drawer]) > * { animation: none !important; }
+}
+
+/* The shared drawer header (set by components/common/DrawerTheme.jsx) */
+.drawer-hd { background: linear-gradient(90deg, #4f46e5, #6366f1 55%, #8b5cf6) !important; color: #fff !important; padding: 12px 20px !important; position: relative; }
+.drawer-hd :is(h1, h2, h3, h4, p, span, div, label, a, svg) { color: #fff !important; }
+.drawer-hd h1, .drawer-hd h2, .drawer-hd h3, .drawer-hd h4 { font-size: 15px !important; line-height: 20px !important; font-weight: 800 !important; }
+.drawer-hd button { color: #fff !important; background: rgba(255, 255, 255, .16) !important; border-color: transparent !important; }
+.drawer-hd button:hover { background: rgba(255, 255, 255, .3) !important; }
+.drawer-hd [class*="bg-"]:not(button) { background: rgba(255, 255, 255, .2) !important; border-color: rgba(255, 255, 255, .3) !important; }
+.drawer-hd input, .drawer-hd select { color: #0f172a !important; }
+
+/* Space under the top bar: the page wrapper already gives the top space, and many pages also put their own p-4 / md:p-6 on their
+   first block, which doubled it (a big gap above the page title). A plain first block (no card look) loses its top padding. */
+.page-enter > [class*="md:p-6"]:not([class*="rounded"]):not([class*="border"]):not([class*="shadow"]) { padding-top: 0 !important; }
+
+/* =====================================================================================================================
+   Sidebar (components/common/Sidebar.jsx). Brand colour #0034AB, light background, one active style everywhere.
+   ===================================================================================================================== */
+:root { --sb-brand: #0034AB; --sb-brand-soft: rgba(0, 52, 171, .08); }
+.sb-brand-title { font-size: 15px; font-weight: 700; letter-spacing: .01em; color: var(--sb-brand); }
+.sb-brand-text { color: var(--sb-brand); }
+/* The menu still scrolls (wheel, touch, keyboard) but draws no scrollbar. */
+.sb-nav { scrollbar-width: none; -ms-overflow-style: none; }
+.sb-nav::-webkit-scrollbar { display: none; }
+.sb-section { padding: 14px 12px 4px; font-size: 10.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: #94a3b8; }
+
+.sb-item {
+  position: relative; display: flex; align-items: center; gap: .625rem; width: 100%;
+  padding: .625rem .625rem; border-radius: .5rem; border: 0; background: transparent; cursor: pointer; text-align: left;
+  font-size: .875rem; font-weight: 500; line-height: 1.25rem; color: #475569; /* same size and weight as before: text-sm / font-medium */
+  transition: background-color .15s ease, color .15s ease;
+}
+.sb-item:hover { background: #f1f5f9; color: #0f172a; }
+.sb-item:focus-visible { outline: 2px solid var(--sb-brand); outline-offset: -2px; }
+.sb-item[data-active="true"] { background: var(--sb-brand-soft); color: var(--sb-brand); font-weight: 600; }
+.sb-item[data-active="true"]::before {
+  content: ""; position: absolute; left: -8px; top: 7px; bottom: 7px; width: 3px; border-radius: 0 3px 3px 0; background: var(--sb-brand);
+}
+.sb-group[data-open="true"] { color: #0f172a; font-weight: 600; }
+.sb-chevron { margin-left: auto; color: #94a3b8; transition: transform .25s ease; }
+.sb-chevron-open { transform: rotate(180deg); color: var(--sb-brand); }
+
+.sb-collapse { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .25s ease; }
+.sb-collapse[data-open="true"] { grid-template-rows: 1fr; }
+.sb-collapse-inner { min-height: 0; overflow: hidden; }
+.sb-children { margin: .25rem 0 .25rem 1rem; padding-left: 0; border-left: 1px solid #e2e8f0; display: flex; flex-direction: column; gap: .25rem; }
+.sb-child { padding: .5rem .625rem .5rem .875rem; font-size: .875rem; gap: .625rem; }
+.sb-child[data-active="true"]::before { left: -1px; top: 6px; bottom: 6px; }
+
+.sb-icon {
+  position: relative; display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; flex-shrink: 0;
+  border-radius: 10px; border: 0; background: transparent; color: #64748b; cursor: pointer; transition: background-color .15s ease, color .15s ease;
+}
+.sb-icon:hover { background: #f1f5f9; color: #0f172a; }
+.sb-icon[data-active="true"] { background: var(--sb-brand-soft); color: var(--sb-brand); }
+.sb-icon[data-active="true"]::before { content: ""; position: absolute; left: -8px; top: 9px; bottom: 9px; width: 3px; border-radius: 0 3px 3px 0; background: var(--sb-brand); }
+
+/* ---- Collapsed menu: a blue pill with a light bubble that slides to the active icon ---- */
+.sb-pill { background: #c9d8fb; border: 1px solid #aec3f3; box-shadow: 0 6px 18px rgba(0, 52, 171, .08); }
+.sb-pill-logo { width: 46px; height: 46px; flex-shrink: 0; border-radius: 9999px; background: #fff; border: 1px solid #aec3f3; display: flex; align-items: center; justify-content: center; overflow: hidden; transition: transform .45s cubic-bezier(.3, 1.6, .5, 1); }
+.sb-pill-logo:hover { transform: scale(1.1) rotate(-6deg); }
+.sb-pill-logo img { max-width: 34px; max-height: 34px; filter: none; }
+.sb-pill .sb-icon { width: 46px; height: 46px; border-radius: 9999px; color: #2c4375; z-index: 1; }
+.sb-pill .sb-icon svg { transition: transform .35s cubic-bezier(.3, 1.6, .5, 1); }
+.sb-pill .sb-icon:hover { background: rgba(0, 52, 171, .16); color: var(--sb-brand); }
+.sb-pill .sb-icon:hover svg { transform: scale(1.18); }
+.sb-pill .sb-icon[data-active="true"] { background: transparent; color: #fff; }
+.sb-pill .sb-icon[data-active="true"]::before { display: none; }
+.sb-bubble { position: absolute; left: 9px; top: 0; width: 46px; height: 46px; border-radius: 9999px; background: var(--sb-brand); opacity: 0; pointer-events: none; z-index: 0; transition: transform .5s cubic-bezier(.3, 1.35, .5, 1), opacity .2s; }
+.sb-pill-pin { color: var(--sb-brand); background: rgba(0, 52, 171, .09); transition: background-color .15s ease, color .15s ease; }
+.sb-pill-pin:hover { background: rgba(0, 52, 171, .18); }
+.sb-pill-line { background: rgba(0, 52, 171, .25); }
+
+/* ---- Open menu: the same blue pill as the strip ---- */
+.sb-full-pill { background: #c9d8fb; border: 1px solid #aec3f3; box-shadow: 0 6px 18px rgba(0, 52, 171, .08); }
+.sb-full-pill [class*="border-slate-100"], .sb-full-pill [class*="border-slate-200"] { border-color: rgba(0, 52, 171, .22); }
+.sb-logo-card { background: #fff; border: 1px solid #aec3f3; border-radius: 16px; padding: 6px 12px; display: flex; align-items: center; justify-content: center; }
+.sb-full-pill .sb-section { color: #5b72a8; }
+.sb-full-pill .sb-item { color: #2c4375; border-radius: 9999px; }
+.sb-full-pill .sb-item:hover { background: rgba(0, 52, 171, .16); color: var(--sb-brand); }
+.sb-full-pill .sb-item:focus-visible { outline-color: var(--sb-brand); }
+.sb-full-pill .sb-item[data-active="true"] { background: var(--sb-brand); color: #fff; }
+.sb-full-pill .sb-item[data-active="true"]::before { display: none; }
+.sb-full-pill .sb-group[data-open="true"] { color: var(--sb-brand); }
+.sb-full-pill .sb-chevron { color: #5b72a8; }
+.sb-full-pill .sb-chevron-open { color: var(--sb-brand); }
+.sb-full-pill .sb-children { border-left-color: rgba(0, 52, 171, .2); }
+.sb-full-pill .sb-child { border-radius: 9999px; }
+
+/* ---- Card that opens beside the strip: the pages of a group, or just the name of a single page ---- */
+.sb-fly { position: fixed; z-index: 60; transform: translateY(-50%); min-width: 200px; max-width: 280px; padding: 8px; border-radius: 18px; background: #fff; color: #334155;
+  border: 1px solid #e2e8f0; box-shadow: 0 12px 32px rgba(15, 23, 42, .16); animation: sb-fly-in .22s cubic-bezier(.3, 1.4, .5, 1) both; }
+@keyframes sb-fly-in { from { opacity: 0; transform: translate(-8px, -50%) scale(.96); } to { opacity: 1; transform: translate(0, -50%) scale(1); } }
+.sb-fly::before { content: ""; position: absolute; left: -14px; top: 0; bottom: 0; width: 14px; }
+.sb-fly-tip { min-width: 0; padding: 7px 14px; border-radius: 9999px; background: var(--sb-brand); color: #fff; font-size: .8125rem; font-weight: 500; white-space: nowrap; border: 0; pointer-events: none; }
+.sb-fly-head { padding: 4px 10px 6px; font-size: 10.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: #94a3b8; }
+.sb-fly-item { display: flex; align-items: center; gap: .625rem; padding: .5rem .625rem; border-radius: 12px; font-size: .875rem; font-weight: 500; color: #475569; transition: background-color .15s ease, color .15s ease, transform .15s ease; }
+.sb-fly-item:hover { background: var(--sb-brand-soft); color: var(--sb-brand); transform: translateX(3px); }
+.sb-fly-item[data-active="true"] { background: var(--sb-brand-soft); color: var(--sb-brand); font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) { .sb-collapse, .sb-chevron, .sb-item, .sb-icon, .sb-pill, .sb-pill-logo, .sb-bubble, .sb-pill .sb-icon svg, .sb-fly, .sb-fly-item { transition: none !important; animation: none !important; } }
+
+
+/* ---- My Preferences: look settings (set as attributes on <html> by lib/client/preferences.js) ---- */
+html[data-textsize="small"] { font-size: 14px; }
+html[data-textsize="large"] { font-size: 18px; }
+html[data-density="compact"] :is(td, th) { padding-top: 0.25rem !important; padding-bottom: 0.25rem !important; }
+html[data-motion="reduce"] *, html[data-motion="reduce"] *::before, html[data-motion="reduce"] *::after {
+  animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important;
+}
+
+/* Order Processing "cards view": the same table, each row drawn as a card. All cells and buttons are the originals. */
+.op-cards, .op-cards tbody { display: block; width: 100%; }
+.op-cards thead { display: block; }
+.op-cards thead tr { display: flex; }
+.op-cards thead th { display: none; }
+.op-cards thead th:has(input) { display: block; }
+.op-cards tbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 12px; padding: 12px; }
+.op-cards tbody > tr { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 2px 10px; padding: 12px 14px 8px; border: 1px solid #e2e8f0 !important; border-left: 5px solid var(--op-accent, var(--sb-brand, #4f46e5)) !important; border-radius: 14px; background-color: #fff; box-shadow: 0 1px 2px rgba(15,23,42,.05); transition: box-shadow .2s ease, transform .2s ease; }
+.op-cards tbody > tr:hover { box-shadow: 0 8px 20px -8px rgba(15,23,42,.25); transform: translateY(-2px); }
+.op-cards tbody > tr > td { display: block; padding: 6px 2px; text-align: left !important; border: 0; min-width: 0; overflow-wrap: anywhere; }
+.op-cards tbody > tr > td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 2px; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #94a3b8; }
+.op-cards tbody > tr > td[data-label="Order ID"], .op-cards tbody > tr > td[data-label="Live Status"], .op-cards tbody > tr > td[data-label="Hold Status"], .op-cards tbody > tr > td[data-label="Reason"], .op-cards tbody > tr > td[colspan] { grid-column: 1 / -1; }
+.op-cards tbody > tr > td[data-label="Action"] { grid-column: 1 / -1; order: 99; margin-top: 4px; padding-top: 8px; border-top: 1px solid #eef2f7; }
+.op-cards tbody > tr > td[data-label="Action"] > div { justify-content: flex-start !important; flex-wrap: wrap; }
+.op-cards tbody > tr > td[data-label="#"] { position: absolute; top: 8px; right: 12px; padding: 0; font-size: 11px; }
+.op-cards tbody > tr > td[data-label="#"]::before { display: none; }
+.op-cards tbody > tr > td:not([data-label]):not([colspan]) { grid-column: 1 / -1; }
+@media (max-width: 480px) { .op-cards tbody { grid-template-columns: 1fr; } }
+
+/* Order Processing toolbar: the search box and icon buttons on the first line, all filter dropdowns on the next line at one size. */
+.op-toolbar-break { order: 1; flex-basis: 100%; height: 0; margin: -6px 0; }
+.op-toolbar > select, .op-toolbar .op-filter-cell { order: 2; flex: 1 1 170px; min-width: 0; max-width: none; }
+.op-toolbar > select, .op-toolbar .op-filter-cell select { height: 42px; width: 100%; padding: 0 14px; border-radius: 12px; border: 1px solid #e2e8f0; background-color: #f8fafc; font-size: .875rem; font-weight: 500; color: #334155; box-shadow: none; }
+.op-toolbar .op-filter-cell > div { width: 100%; }
+.op-toolbar .op-filter-cell > div > select { flex: 1 1 auto; }
+.op-toolbar > select:hover, .op-toolbar .op-filter-cell select:hover { border-color: #cbd5e1; background-color: #fff; }
+
+/* Shared small animations (reduced-motion users get none, see the html[data-motion="reduce"] rule above) */
+@keyframes ims-chip-pop { 0% { opacity: 0; transform: scale(.85) } 100% { opacity: 1; transform: none } }
+.ims-chip { animation: ims-chip-pop .18s ease-out both; }
+@keyframes ims-fade-in { 0% { opacity: 0 } 100% { opacity: 1 } }
+.ims-fade { animation: ims-fade-in .22s ease-out both; }
+.op-toolbar button:active { transform: scale(.96); }
+.op-toolbar button { transition: transform .12s ease, background-color .15s ease; }
+@media (prefers-reduced-motion: reduce) { .ims-chip, .ims-fade { animation: none; } }
+@keyframes ims-skel-pulse { 0%, 100% { opacity: 1 } 50% { opacity: .45 } }
+.ims-skel { animation: ims-skel-pulse 1.3s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .ims-skel { animation: none; } }
+html[data-motion="reduce"] .ims-skel { animation: none; }
+
+/* Sidebar favourites: a star at the right end of each page row, visible on hover (always visible once starred) */
+.sb-row { position: relative; }
+.sb-row > .sb-item { padding-right: 2rem; }
+.sb-star { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 8px; color: #7b8fbd; opacity: 0; transition: opacity .15s ease, color .15s ease, background-color .15s ease; }
+.sb-row:hover .sb-star, .sb-star:focus-visible, .sb-star[data-on="true"] { opacity: 1; }
+.sb-star:hover { background: rgba(0, 52, 171, .12); color: #b45309; }
+.sb-star[data-on="true"] { color: #f59e0b; }
+.sb-star[data-on="true"] svg { fill: currentColor; }
+
+/* Side drawer (components/common/SideDrawer.jsx) */
+@keyframes ims-drawer-in { from { transform: translateX(32px); opacity: 0 } to { transform: none; opacity: 1 } }
+.ims-drawer { animation: ims-drawer-in .22s ease-out; }
+@media (prefers-reduced-motion: reduce) { .ims-drawer { animation: none; } }
+html[data-motion="reduce"] .ims-drawer { animation: none; }

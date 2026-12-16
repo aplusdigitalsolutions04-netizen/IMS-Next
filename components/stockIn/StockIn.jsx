@@ -3,18 +3,23 @@ import React, { useState, useEffect } from "react";
 import Swal from "sweetalert2";
 import {
   PackagePlus, Search, Store, FileText, Trash2, Edit2, Edit,
-  Settings, Save, Loader2, ListOrdered, CheckCircle2, Upload, FileDown, Filter, X, Lock
+  Settings, Save, Loader2, ListOrdered, CheckCircle2, Upload, FileDown, Filter, X, Lock,
+  Plus, ScanLine, Eye, UploadCloud, Check, Building2, Boxes, IndianRupee, Package, FileCheck2
 } from "lucide-react";
 import * as XLSX from 'xlsx';
 import StockInModals from "./StockInModals";
+import QuickCreateItem from "./QuickCreateItem";
 import { inventoryService } from "@/lib/services/inventoryService";
 import { legacyApi } from "@/lib/client/http";
 import { printerService } from "@/lib/services/api";
 import DayFilterSelect from "@/components/common/DayFilterSelect";
-import { getDayFilterRange } from "@/lib/client/dayFilter";
+import { getDayFilterRange, useDayFilterOptions } from "@/lib/client/dayFilter";
+import FilterChips from "@/components/common/FilterChips";
+import EmptyState from "@/components/common/EmptyState";
 import { toLocalDateStr as toYmd } from "@/lib/dateUtils";
 import { roundOff } from "@/lib/roundOff";
 import { getStoredUser } from "@/lib/client/auth";
+import Pagination from "@/components/common/Pagination";
 
 
 // In a real crypto JS environment we'd use crypto.randomUUID()
@@ -91,8 +96,10 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
   const [showDateFilter, setShowDateFilter] = useState(false);
   const [dayFilter, setDayFilter] = useState(initialDayFilter);
 
+  const dayOptionList = useDayFilterOptions();
   const handleDayFilterChange = (key) => {
     setDayFilter(key);
+    setCurrentPage(1);
     if (key === "custom") return; // wait for custom start/end inputs below
     const range = getDayFilterRange(key);
     setStartDate(range ? toYmd(range.start) : "");
@@ -106,6 +113,7 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
 
   // Modals
   const [showAddVendor, setShowAddVendor] = useState(false);
+  const [createItemName, setCreateItemName] = useState(null); // null = closed; a string = the Create item box is open with that name
   const [newVendorFirmName, setNewVendorFirmName] = useState("");
 
   const [showSerialModal, setShowSerialModal] = useState(false);
@@ -247,59 +255,59 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
     fetchHistory(status, startDate, endDate, 1, pageSize);
   };
 
-  const handleExportExcel = async () => {
-    if (!startDate || !endDate) {
+  // from/to are passed by Export Today / Yesterday (state set a moment earlier is not visible yet); a plain click
+  // passes the click event instead, so only accept strings.
+  const handleExportExcel = async (from, to) => {
+    const start = typeof from === "string" ? from : startDate;
+    const end = typeof to === "string" ? to : endDate;
+    if (!start || !end) {
       Swal.fire("Date Required", "Please select a date range to export", "warning");
       return;
     }
     setExporting(true);
     try {
-      const data = await inventoryService.getStockInList(activeFilter, startDate, endDate);
-      if (!data || data.length === 0) {
+      // The list call is paginated and answers { data, total } - ask for every row of the range, not page 1 of 10.
+      const res = await inventoryService.getStockInList(activeFilter, start, end, 1, 100000);
+      const data = Array.isArray(res) ? res : (res?.data || []);
+      if (!data.length) {
         Swal.fire("No Data", "No records found for the selected range", "info");
         return;
       }
 
-      const reportData = data.map(h => ({
+      const tabName = Number(activeFilter) === 0 ? "Draft" : Number(activeFilter) === 2 ? "DuePurchaseBill" : "Finalized";
+      const reportData = data.map((h, i) => ({
+        "#": i + 1,
         "Invoice No": h.invoiceNo,
-        "Date": h.invoiceDate ? h.invoiceDate.split("T")[0] : "-",
+        "Date": h.invoiceDate ? String(h.invoiceDate).split("T")[0] : "-",
         "Vendor": h.vendorFirmName || h.vendorName || "-",
-        "Total Qty": h.totalQty || 0,
-        "Total Amount": h.totalAmount || 0,
-        "Status": h.status === 0 ? "Draft" : "Finalized"
+        "Items": h.itemNames || "-",
+        "Total Qty": Number(h.totalQty) || 0,
+        "Total Amount": Number(h.totalAmount) || 0,
+        "Status": Number(h.status) === 0 ? "Draft" : (h.isDue ? "Due Purchase Bill" : "Finalized"),
       }));
 
       const ws = XLSX.utils.json_to_sheet(reportData);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, "StockIn_Report");
-      XLSX.writeFile(wb, `StockIn_${activeFilter === 1 ? "Finalized" : "Draft"}_${startDate}_to_${endDate}.xlsx`);
-      
-      Swal.fire("Exported", "Excel sheet downloaded successfully", "success");
+      XLSX.writeFile(wb, `StockIn_${tabName}_${start}_to_${end}.xlsx`);
+
+      Swal.fire("Exported", `${data.length} record(s) downloaded as Excel`, "success");
     } catch (e) {
       console.error(e);
-      Swal.fire("Error", "Failed to export excel", "error");
+      Swal.fire("Error", e?.response?.data?.message || e?.message || "Failed to export excel", "error");
     } finally {
       setExporting(false);
     }
   };
 
-  const handleExportToday = async () => {
-    const today = new Date().toLocaleDateString('en-CA');
-    setStartDate(today);
-    setEndDate(today);
-    await fetchHistory(activeFilter, today, today);
-    // Add small delay to ensure state/data is ready before export
-    setTimeout(() => handleExportExcel(today, today), 500);
-  };
+  // Quick exports use their own date and leave the list's filter alone.
+  const handleExportToday = () => handleExportExcel(new Date().toLocaleDateString("en-CA"), new Date().toLocaleDateString("en-CA"));
 
-  const handleExportYesterday = async () => {
-    const yesterday = new Date();
-    yesterday.setDate(yesterday.getDate() - 1);
-    const dateStr = yesterday.toLocaleDateString('en-CA');
-    setStartDate(dateStr);
-    setEndDate(dateStr);
-    await fetchHistory(activeFilter, dateStr, dateStr);
-    setTimeout(() => handleExportExcel(dateStr, dateStr), 500);
+  const handleExportYesterday = () => {
+    const y = new Date();
+    y.setDate(y.getDate() - 1);
+    const dateStr = y.toLocaleDateString("en-CA");
+    handleExportExcel(dateStr, dateStr);
   };
 
   const applyCustomFilter = () => {
@@ -307,7 +315,17 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
       Swal.fire("Date Required", "Please select both start and end dates", "warning");
       return;
     }
-    fetchHistory(activeFilter, startDate, endDate);
+    setDayFilter("custom"); // keep the dropdown in step with the dates
+    setCurrentPage(1);
+    fetchHistory(activeFilter, startDate, endDate, 1, pageSize);
+  };
+
+  const clearDateFilter = () => {
+    setDayFilter("all");
+    setStartDate("");
+    setEndDate("");
+    setCurrentPage(1);
+    fetchHistory(activeFilter, "", "", 1, pageSize);
   };
 
   // ----------------------------------------------------
@@ -427,9 +445,11 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
     }
   };
 
-  const autoSaveDraft = async (itemObj, itemsList, specificIndex, onComplete) => {
+  const autoSaveDraft = async (itemObj, itemsList, specificIndex, onComplete, header) => {
+    // `header` (optional) = Vendor / Invoice No. / Date / file just read from an invoice, used before the state has caught up
+    const h = { vendorId, invoiceNo, invoiceDate, invoiceFile, ...(header || {}) };
     // Only save if header is complete
-    if (!headerComplete) {
+    if (!(isDue || (!!h.vendorId && !!h.invoiceNo && !!h.invoiceDate))) {
       if (onComplete) onComplete();
       return;
     }
@@ -438,13 +458,13 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
       const payload = {
         StockInId: stockInId,
         StockInDetailId: itemObj.stockInDetailId || null,
-        VendorId: vendorId,
-        InvoiceNo: invoiceNo,
-        InvoiceDate: invoiceDate,
+        VendorId: h.vendorId,
+        InvoiceNo: h.invoiceNo,
+        InvoiceDate: h.invoiceDate,
         Remarks: "",
         IsDue: isDue,
         RoundOff: roundOffRef.current,
-        InvoiceFile: invoiceFile || "",
+        InvoiceFile: h.invoiceFile || "",
         ItemVariantId: itemObj.itemVariantId,
         modelGuid: itemObj.modelGuid || null,
         godownGuid: itemObj.godownGuid || null,
@@ -954,6 +974,31 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
       if (msg.includes("saved") || msg.includes("success")) {
          updateSerialCount(validSerials.length);
          setShowSerialModal(false);
+
+         // Serial numbers that were SOLD earlier are accepted as a re-purchase (the old sale stays untouched).
+         // Pre-fill this line's rate with their last landing price (the user can still change it) and tell the user.
+         const rep = Array.isArray(res?.repurchased) ? res.repurchased : [];
+         if (rep.length) {
+           const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+           const prices = [...new Set(rep.map((r) => Number(r.lastLandingPrice) || 0).filter((p) => p > 0))];
+           let rateNote = "";
+           if (prices.length === 1) {
+             const newRate = prices[0];
+             const next = { ...currentItem, rate: newRate, amount: Number(currentItem.qty) * newRate, serialCount: validSerials.length };
+             // functional update: updateSerialCount() above is queued as well and must not be overwritten by a stale copy of the list
+             setStockItems((prev) => prev.map((x, idx) => (idx === serialPopupIndex ? { ...x, rate: newRate, amount: Number(x.qty) * newRate } : x)));
+             autoSaveDraft(next, stockItems.map((x, idx) => (idx === serialPopupIndex ? next : x)), serialPopupIndex);
+             rateNote = `<p class="mt-2">Rate of this line is set to the last landing price <b>₹ ${prices[0]}</b>. If this time the price is different, change it in the Rate box.</p>`;
+           } else if (prices.length > 1) {
+             rateNote = `<p class="mt-2">These serials had different last prices, so the Rate was left as it is. Check the Rate box.</p>`;
+           }
+           const rows = rep.slice(0, 15).map((r) => `<li><b>${esc(r.serialNumber)}</b> - sold${r.soldTo ? ` to ${esc(r.soldTo)}` : ""}${r.orderId ? ` (order ${esc(r.orderId)})` : ""}${r.lastLandingPrice ? `, last price ₹ ${esc(r.lastLandingPrice)}` : ""}</li>`).join("");
+           Swal.fire({
+             icon: "info",
+             title: `Re-purchase: ${rep.length} serial${rep.length === 1 ? "" : "s"}`,
+             html: `<div style="text-align:left;font-size:14px"><p>These serial numbers were sold earlier and are now bought again. The old sale stays as it is in Dispatch.</p><ul style="margin:8px 0 0 18px;list-style:disc">${rows}</ul>${rep.length > 15 ? `<p>...and ${rep.length - 15} more</p>` : ""}${rateNote}</div>`,
+           });
+         }
       } else {
          Swal.fire("Error", res?.message || "Failed to save serials", "error");
       }
@@ -1096,9 +1141,11 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
     }
   };
 
-  const handleInvoiceUpload = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
+  // Reads an invoice (PDF / Excel / photo): fills Vendor, Invoice No. and Date, and offers the items that match the Item Master.
+  // `fileName` is the stored name of the attached invoice, passed on so the saved draft carries it. `quiet` = the invoice was just
+  // attached, so a failure is a gentle note (the file is attached either way) instead of an error box.
+  const autoFillFromInvoice = async (file, { fileName, quiet = false } = {}) => {
+    if (!file || isFinalized) return;
 
     const formData = new FormData();
     formData.append("invoice", file);
@@ -1108,64 +1155,113 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
       const res = await inventoryService.parseInvoice(formData);
 
       if (res?.message === "Success") {
-        const { invoiceNo, invoiceDate, vendorId, items } = res.data;
-        
-        if (invoiceNo) setInvoiceNo(invoiceNo);
-        if (invoiceDate) {
-           // Try to normalize to YYYY-MM-DD
-           try {
-             const d = new Date(invoiceDate);
-             if (!isNaN(d.getTime())) setInvoiceDate(d.toISOString().split('T')[0]);
-            } catch (err) { /* ignore */ }
+        const { invoiceNo: pNo, invoiceDate: pDate, vendorId: pVendor, sellerName, vendorCandidates = [], sellerIsOwn = false, sellerOwnName = "", items, unmatched = [] } = res.data;
+
+        // what the header will be after this: the values read, else what is already typed
+        const header = { vendorId, invoiceNo, invoiceDate, invoiceFile: fileName || invoiceFile };
+        if (pNo) { setInvoiceNo(pNo); header.invoiceNo = pNo; }
+        if (pDate) {
+          // Try to normalize to YYYY-MM-DD
+          try {
+            const d = new Date(pDate);
+            if (!isNaN(d.getTime())) { const ymd = d.toISOString().split("T")[0]; setInvoiceDate(ymd); header.invoiceDate = ymd; }
+          } catch (err) { /* ignore */ }
         }
-        if (vendorId) setVendorId(vendorId);
+        if (pVendor) { setVendorId(pVendor); header.vendorId = pVendor; }
+
+        // The invoice names a vendor that is not in the list: offer to add it (nothing is added unless the person says so)
+        if (!pVendor && !header.vendorId && sellerName && vendorCandidates.length === 0 && !sellerIsOwn) {
+          const ask = await Swal.fire({
+            icon: "question",
+            title: "Vendor not in your list",
+            html: `<div style="text-align:left;font-size:14px">The invoice is from <b>${String(sellerName).replace(/[<>&]/g, "")}</b>, which is not in your vendors.<br/>Add it as a new vendor?</div>`,
+            showCancelButton: true,
+            showDenyButton: true,
+            confirmButtonText: "Yes, add vendor",
+            denyButtonText: "Edit name first",
+            cancelButtonText: "Not now",
+          });
+          if (ask.isConfirmed) {
+            try {
+              const added = await inventoryService.saveVendor({ VendorFirmName: String(sellerName).trim() });
+              if (added?.message === "Success" && added.vendorId) {
+                setVendorId(added.vendorId);
+                header.vendorId = added.vendorId;
+                fetchVendors(added.vendorId);
+                Swal.fire({ toast: true, position: "top-end", icon: "success", title: "Vendor added and selected", showConfirmButton: false, timer: 1800 });
+              }
+            } catch (e) {
+              Swal.fire("Error", e.response?.data?.message || "Could not add the vendor", "error");
+            }
+          } else if (ask.isDenied) {
+            setNewVendorFirmName(String(sellerName).trim());
+            setShowAddVendor(true);
+          }
+        }
+
+        const filled = [pNo && "Invoice No.", pDate && "Date", header.vendorId && "Vendor"].filter(Boolean);
+        const notes = [];
+        if (sellerIsOwn) notes.push(`This invoice is issued by your own company (${sellerOwnName || sellerName}), so it is a sales invoice, not a vendor's purchase invoice. For Stock In, attach the vendor's bill.`);
+        else if (!header.vendorId && vendorCandidates.length) notes.push(`Vendor "${sellerName}" looks like several of your vendors (${vendorCandidates.join(", ")}): please pick the right one.`);
+        else if (!header.vendorId && sellerName) notes.push(`Vendor "${sellerName}" is not selected yet: pick or add it.`);
+        if (unmatched.length) notes.push(`${unmatched.length} line(s) did not match any Item Master item: ${unmatched.slice(0, 4).join("; ")}${unmatched.length > 4 ? "; ..." : ""}`);
 
         if (items && items.length > 0) {
-           // Confirm before overwriting/appending
-           Swal.fire({
-             title: "Invoice Parsed",
-             text: `Found ${items.length} matching items. Add to current list?`,
-             icon: "info",
-             showCancelButton: true,
-             confirmButtonText: "Yes, Add Items"
-           }).then((r) => {
-             if (r.isConfirmed) {
-                const newItems = items.map(item => ({
-                   stockInDetailId: null,
-                   itemVariantId: item.itemVariantId,
-                   unitId: item.unitId,
-                   variantPackBarcodeId: item.variantPackBarcodeId,
-                   barcode: item.barcode || "",
-                   itemName: item.itemName,
-                   variantCode: item.variantCode,
-                   unitName: item.unitName,
-                   qty: item.qty || 1,
-                   pcs: item.defaultPcsQty || 1,
-                   rate: item.rate || 0,
-                   amount: (item.qty || 1) * (item.rate || 0),
-                   hasSerialNumber: false, // Stock In always books as Current Stock (quantity) now — no serial tracking here
-                   serialCount: 0
-                }));
-                
-                setStockItems(prev => [...prev, ...newItems]);
-                // Trigger autosave for each new item
-                newItems.forEach((it, idx) => {
-                   setTimeout(() => autoSaveDraft(it, [...stockItems, ...newItems], stockItems.length + idx), 100 * idx);
-                });
-             }
-           });
+          const r = await Swal.fire({
+            title: "Invoice read",
+            html: `<div style="text-align:left;font-size:14px">${filled.length ? `Filled: <b>${filled.join(", ")}</b>.<br/>` : ""}Found <b>${items.length}</b> matching item(s). Add them to the list?${notes.length ? `<br/><br/><span style="color:#b45309">${notes.join("<br/>")}</span>` : ""}</div>`,
+            icon: "info",
+            showCancelButton: true,
+            confirmButtonText: "Yes, Add Items",
+          });
+          if (r.isConfirmed) {
+            const newItems = items.map((item) => ({
+              stockInDetailId: null,
+              itemVariantId: item.itemVariantId,
+              unitId: item.unitId,
+              variantPackBarcodeId: item.variantPackBarcodeId,
+              barcode: item.barcode || "",
+              itemName: item.itemName,
+              variantCode: item.variantCode,
+              unitName: item.unitName,
+              qty: item.qty || 1,
+              pcs: item.defaultPcsQty || 1,
+              rate: item.rate || 0,
+              amount: (item.qty || 1) * (item.rate || 0),
+              hasSerialNumber: false, // Stock In always books as Current Stock (quantity) now — no serial tracking here
+              serialCount: 0,
+            }));
+
+            setStockItems((prev) => [...prev, ...newItems]);
+            // Save each new item as a draft (with the header just read, which the state does not hold yet)
+            const base = stockItems.length;
+            newItems.forEach((it, idx) => {
+              setTimeout(() => autoSaveDraft(it, [...stockItems, ...newItems], base + idx, undefined, header), 100 * idx);
+            });
+          }
         } else {
-           Swal.fire("Success", "Invoice headers parsed, but no matching items were found.", "success");
+          Swal.fire({
+            icon: "info",
+            title: "Invoice read",
+            html: `<div style="text-align:left;font-size:14px">${filled.length ? `Filled: <b>${filled.join(", ")}</b>.<br/>` : "Nothing could be filled from this file.<br/>"}No matching items were found.${notes.length ? `<br/><br/><span style="color:#b45309">${notes.join("<br/>")}</span>` : ""}</div>`,
+          });
         }
       }
     } catch (err) {
       console.error(err);
-      Swal.fire("Error", err.response?.data?.message || "Failed to parse invoice", "error");
+      const msg = err.response?.data?.message || err.message || "Failed to read the invoice";
+      if (quiet) {
+        Swal.fire({ toast: true, position: "top-end", icon: "info", title: "Invoice attached. Auto-fill: " + msg, showConfirmButton: false, timer: 4500 });
+      } else {
+        Swal.fire("Error", msg, "error");
+      }
     } finally {
       setParsingInvoice(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
+
+  const handleInvoiceUpload = (e) => autoFillFromInvoice(e.target.files?.[0]);
 
 
   const openTab = (status) => {
@@ -1173,254 +1269,364 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
     handleFilterChange(status);
   };
 
+  // ---- layout helpers for the redesigned page (they only use the state and handlers that already exist) ----
+  // Uploads the vendor's invoice file (the same call the paperclip button used) from a click or from a drop.
+  const attachInvoiceFile = async (file) => {
+    if (!file || isFinalized) return;
+    setUploadingFile(true);
+    const formData = new FormData();
+    formData.append("file", file);
+    try {
+      const res = await legacyApi.post(`/Inventory/UploadInvoice`, formData);
+      setInvoiceFile(res.data.filePath);
+      // Trigger an autosave if we have enough header info
+      if (stockItems.length > 0) autoSaveDraft(stockItems[0], stockItems, 0, undefined, { invoiceFile: res.data.filePath });
+      // The invoice is attached; now read it and fill Vendor / Invoice No. / Date / items (PDF, Excel or photo)
+      if (/\.(pdf|xlsx?|jpe?g|png)$/i.test(file.name || "")) {
+        Swal.fire({ toast: true, position: "top-end", icon: "success", title: "Invoice attached. Reading it...", showConfirmButton: false, timer: 1600 });
+        setUploadingFile(false);
+        await autoFillFromInvoice(file, { fileName: res.data.filePath, quiet: true });
+      } else {
+        Swal.fire("Success", "Invoice attached successfully", "success");
+      }
+    } catch (err) {
+      Swal.fire("Error", "File upload failed", "error");
+    } finally {
+      setUploadingFile(false);
+    }
+  };
+  const pickInvoiceFile = () => {
+    if (isFinalized || uploadingFile) return;
+    const el = document.createElement("input");
+    el.type = "file";
+    el.accept = ".pdf,.xlsx,.xls,image/*";
+    el.onchange = (e) => attachInvoiceFile(e.target.files?.[0]);
+    el.click();
+  };
+  const removeInvoiceFile = async () => {
+    if (isFinalized || !invoiceFile) return;
+    const ok = await Swal.fire({ title: "Remove the attached invoice?", text: "It is only detached from this entry.", icon: "question", showCancelButton: true, confirmButtonText: "Remove" });
+    if (ok.isConfirmed) setInvoiceFile(null);
+  };
+  // "Save as Draft": the page already saves every item as a draft while you work; this saves them all again right now.
+  const saveAsDraft = async () => {
+    if (isFinalized) return;
+    if (!headerComplete) {
+      Swal.fire("Details missing", "Fill the Vendor, Invoice No. and Invoice Date first.", "info");
+      return;
+    }
+    if (stockItems.length === 0) {
+      Swal.fire("Nothing to save", "Add at least one item first.", "info");
+      return;
+    }
+    for (let i = 0; i < stockItems.length; i++) {
+      // eslint-disable-next-line no-await-in-loop
+      await autoSaveDraft(stockItems[i], stockItems, i);
+    }
+    fetchCounts();
+    Swal.fire({ toast: true, position: "top-end", icon: "success", title: "Draft saved", showConfirmButton: false, timer: 1800 });
+  };
+  const focusScanner = () => {
+    setShowItemSearch(false);
+    setItemSearchQuery("");
+    setItemSearchResults([]);
+    setTimeout(() => document.getElementById("barcode-scanner")?.focus(), 50);
+  };
+  // 1 = invoice details, 2 = add items, 3 = review and save
+  const currentStep = isFinalized ? 4 : !headerComplete ? 1 : stockItems.length === 0 ? 2 : 3;
+  const STEPS = [
+    { n: 1, title: "Invoice Details", sub: "Add vendor & invoice" },
+    { n: 2, title: "Add Items", sub: "Scan or search items" },
+    { n: 3, title: "Review & Save", sub: "Confirm and finalize" },
+  ];
+
   return (
-    <div className="bg-white rounded-2xl p-8 shadow-sm border border-slate-100 min-h-screen">
-      <div className="sticky top-0 z-30 -mx-2 mb-6 flex flex-wrap gap-2 bg-white/95 backdrop-blur py-2 border-b border-slate-100">
-        {[
-          { key: "entry", label: "+ New Stock In", cls: "text-slate-700 bg-slate-50 border-slate-200", onClick: () => setView("entry") },
-          { key: 0, label: `Drafts (${draftCount})`, cls: "text-indigo-700 bg-indigo-50 border-indigo-200", onClick: () => openTab(0) },
-          { key: 1, label: `Finalized (${finalCount})`, cls: "text-emerald-700 bg-emerald-50 border-emerald-200", onClick: () => openTab(1) },
-          { key: 2, label: `Due Purchase Bill (${dueCount})`, cls: "text-amber-700 bg-amber-50 border-amber-200", onClick: () => openTab(2), needsDue: true },
-        ].filter((t) => !t.needsDue || canDue).map((t) => {
-          const active = t.key === "entry" ? view === "entry" : (view === "history" && activeFilter === t.key);
-          return (
-            <button
-              key={t.key}
-              onClick={t.onClick}
-              className={`px-5 py-2.5 rounded-xl text-sm font-black border transition-all hover:shadow-sm ${t.cls} ${active ? "ring-2 ring-offset-1 ring-slate-400 shadow-sm" : "opacity-80"}`}
-            >
-              {t.label}
-            </button>
-          );
-        })}
+    <div className="rounded-2xl border border-slate-100 bg-gradient-to-b from-slate-50/80 to-white p-6 shadow-sm min-h-screen md:p-8">
+      {/* PAGE HEADER: title, and the New Stock In / Drafts / Finalized buttons */}
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 ring-1 ring-indigo-100">
+            <Package size={26} />
+          </div>
+          <div>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-800">Stock In</h1>
+            <p className="mt-0.5 text-sm font-medium text-slate-500">Receive items from vendors and add to inventory</p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {[
+            { key: "entry", label: "New Stock In", icon: Plus, onClick: () => setView("entry"), base: "bg-indigo-700 text-white border-indigo-700 hover:bg-indigo-800 shadow-md shadow-indigo-500/20", off: "" },
+            { key: 0, label: `Drafts (${draftCount})`, onClick: () => openTab(0), base: "bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50", off: "" },
+            { key: 1, label: `Finalized (${finalCount})`, onClick: () => openTab(1), base: "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100", off: "" },
+            { key: 2, label: `Due Purchase Bill (${dueCount})`, onClick: () => openTab(2), base: "bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100", needsDue: true },
+          ].filter((t) => !t.needsDue || canDue).map((t) => {
+            const active = t.key === "entry" ? view === "entry" : (view === "history" && activeFilter === t.key);
+            return (
+              <button
+                key={t.key}
+                onClick={t.onClick}
+                className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-bold transition-all hover:-translate-y-px ${t.base} ${active && t.key !== "entry" ? "ring-2 ring-offset-1 ring-indigo-300" : ""}`}
+              >
+                {t.icon && <t.icon size={16} />} {t.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {view === "entry" && (
       <>
-      <div className="flex items-center gap-4 border-b border-slate-100 pb-6 mb-8">
-        <div className="p-3 bg-indigo-50 rounded-xl">
-          <PackagePlus size={28} className="text-indigo-600" />
-        </div>
-        <div>
-           <h2 className="text-2xl font-black text-slate-800 tracking-tight">Stock In</h2>
-           <p className="text-sm text-slate-500 mt-1 font-medium text-slate-500">Scan items referencing vendor invoices</p>
-        </div>
+      {/* STEPS (they follow what is filled in; nothing here changes how the entry works) */}
+      <div className="mb-6 flex items-center justify-center gap-3 px-2">
+        {STEPS.map((st, i) => {
+          const done = currentStep > st.n;
+          const active = currentStep === st.n;
+          return (
+            <React.Fragment key={st.n}>
+              <div className="flex items-center gap-3">
+                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-extrabold transition-all ${done ? "bg-emerald-500 text-white" : active ? "bg-indigo-600 text-white ring-4 ring-indigo-100" : "bg-white text-slate-400 ring-1 ring-slate-200"}`}>
+                  {done ? <Check size={16} strokeWidth={3} /> : st.n}
+                </span>
+                <div className="hidden sm:block">
+                  <p className={`text-sm font-bold leading-tight ${active || done ? "text-slate-800" : "text-slate-400"}`}>{st.title}</p>
+                  <p className="text-[11px] font-medium text-slate-400">{st.sub}</p>
+                </div>
+              </div>
+              {i < STEPS.length - 1 && <span className={`h-0.5 w-10 rounded-full sm:w-24 ${done ? "bg-emerald-300" : "bg-slate-200"}`} />}
+            </React.Fragment>
+          );
+        })}
       </div>
 
-      {/* HEADER SECTION */}
-      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-6 mb-8">
-        <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-4 flex items-center gap-2">
-           <FileText size={16} className="text-slate-500"/> Invoice Details 
-           <button 
-             onClick={() => fileInputRef.current?.click()}
-             disabled={parsingInvoice || isFinalized}
-             className="ml-4 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1.5 transition-all disabled:opacity-50"
-           >
-             {parsingInvoice ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
-             {parsingInvoice ? "Parsing..." : "Auto-Fill from Invoice (Excel/PDF)"}
-           </button>
-           <input 
-             type="file" 
-             ref={fileInputRef} 
-             className="hidden" 
-             accept=".xlsx,.xls,.pdf" 
-             onChange={handleInvoiceUpload} 
-           />
-           <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded ml-auto text-[10px] tracking-normal">Draft UUID: {stockInId.split("-")[0]}...</span>
-        </h3>
-        
+      {/* INVOICE DETAILS */}
+      <div className="mb-6 rounded-2xl border border-indigo-100 bg-gradient-to-br from-indigo-50/70 via-white to-violet-50/60 p-6 shadow-sm">
+        <div className="mb-5 flex flex-wrap items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100"><FileText size={18} /></span>
+          <h3 className="text-lg font-extrabold text-slate-800">Invoice Details</h3>
+          <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-[10px] font-bold text-blue-700">Draft ID: {stockInId.split("-")[0]}...</span>
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={parsingInvoice || isFinalized}
+            className="ml-auto inline-flex items-center gap-2 rounded-xl border border-indigo-300 bg-white px-4 py-2 text-xs font-bold text-indigo-700 shadow-sm transition hover:bg-indigo-50 disabled:opacity-50"
+          >
+            {parsingInvoice ? <Loader2 size={14} className="animate-spin" /> : <ScanLine size={14} />}
+            {parsingInvoice ? "Parsing..." : "Auto-Fill from Invoice (Excel/PDF)"}
+          </button>
+          <input type="file" ref={fileInputRef} className="hidden" accept=".xlsx,.xls,.pdf" onChange={handleInvoiceUpload} />
+        </div>
+
         {!isFinalized && canDue && (
-          <label className="flex items-center gap-2 mb-5 text-sm font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 cursor-pointer w-fit">
-            <input type="checkbox" checked={isDue} onChange={(e) => setIsDue(e.target.checked)} className="w-4 h-4 accent-amber-600" />
+          <label className="mb-5 flex w-fit cursor-pointer items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-bold text-amber-700">
+            <input type="checkbox" checked={isDue} onChange={(e) => setIsDue(e.target.checked)} className="h-4 w-4 accent-amber-600" />
             Due Purchase Bill — bill not received yet (stock in now, add Vendor / Invoice No / Date later)
           </label>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
           <div>
-            <label className="block text-xs font-bold text-slate-500 uppercase mb-2 flex justify-between items-center">
-              Vendor {isDue ? "" : "*"}
+            <label className="mb-1.5 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              <span>Vendor {isDue ? "" : <span className="text-rose-500">*</span>}</span>
               {!isFinalized && (
-                <button 
-                   onClick={() => setShowAddVendor(true)} 
-                   className="text-indigo-600 hover:text-indigo-800 normal-case text-xs underline"
-                >
-                  + Add Vendor
-                </button>
+                <button onClick={() => setShowAddVendor(true)} className="text-xs font-semibold normal-case tracking-normal text-indigo-600 hover:text-indigo-800">+ Add Vendor</button>
               )}
             </label>
-            <select
-              value={vendorId}
-              disabled={isFinalized}
-              onChange={(e) => setVendorId(e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-xl px-4 py-3 text-slate-800 font-medium focus:ring-2 focus:ring-indigo-100 outline-none transition-all shadow-sm disabled:bg-slate-100 disabled:text-slate-500"
-            >
-              <option value="">Select Vendor</option>
-              {vendors.map(v => (
-                <option key={v.vendorId} value={v.vendorId}>
-                  {v.status === false ? `${v.vendorFirmName} (Inactive)` : v.vendorFirmName}
-                </option>
-              ))}
-            </select>
+            <div className="relative">
+              <Building2 size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <select
+                value={vendorId}
+                disabled={isFinalized}
+                onChange={(e) => setVendorId(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white py-3 pl-10 pr-4 font-medium text-slate-800 shadow-sm outline-none transition focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 disabled:bg-slate-100 disabled:text-slate-500"
+              >
+                <option value="">Select Vendor</option>
+                {vendors.map((v) => (
+                  <option key={v.vendorId} value={v.vendorId}>
+                    {v.status === false ? `${v.vendorFirmName} (Inactive)` : v.vendorFirmName}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Invoice No {isDue ? "" : "*"}</label>
+            <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-slate-500">Invoice No. {isDue ? "" : <span className="text-rose-500">*</span>}</label>
             <input
               type="text"
               value={invoiceNo}
               disabled={isFinalized}
               onChange={(e) => setInvoiceNo(e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-xl px-4 py-3 text-slate-800 font-medium font-mono focus:ring-2 focus:ring-indigo-100 outline-none transition-all shadow-sm disabled:bg-slate-100"
+              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 font-mono font-medium text-slate-800 shadow-sm outline-none transition focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 disabled:bg-slate-100"
               placeholder="e.g. INV-1001"
             />
           </div>
 
           <div>
-             <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Invoice Date {isDue ? "" : "*"}</label>
-             <input 
-               type="date"
-               value={invoiceDate}
-               disabled={isFinalized}
-               onChange={(e) => setInvoiceDate(e.target.value)}
-               className="w-full bg-white border border-slate-300 rounded-xl px-4 py-3 text-slate-800 font-medium focus:ring-2 focus:ring-indigo-100 outline-none transition-all shadow-sm disabled:bg-slate-100"
-             />
+            <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-slate-500">Invoice Date {isDue ? "" : <span className="text-rose-500">*</span>}</label>
+            <input
+              type="date"
+              value={invoiceDate}
+              disabled={isFinalized}
+              onChange={(e) => setInvoiceDate(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 font-medium text-slate-800 shadow-sm outline-none transition focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 disabled:bg-slate-100"
+            />
           </div>
+        </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Attach Invoice File</label>
-            <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  readOnly
-                  value={invoiceFile || ""}
-                  placeholder="No file attached"
-                  className="flex-1 bg-slate-100 border border-slate-300 rounded-xl px-4 py-3 text-slate-500 text-xs truncate outline-none"
-                />
-                {invoiceFile && (
+        <div className="mt-5">
+          <label className="mb-1.5 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500"><Upload size={12} /> Attach Invoice File</label>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={pickInvoiceFile}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pickInvoiceFile(); } }}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => { e.preventDefault(); attachInvoiceFile(e.dataTransfer.files?.[0]); }}
+              className={`flex items-center justify-between gap-4 rounded-2xl border-2 border-dashed border-indigo-200 bg-white/70 px-5 py-4 transition hover:border-indigo-400 hover:bg-indigo-50/50 ${isFinalized ? "pointer-events-none opacity-60" : "cursor-pointer"}`}
+            >
+              <div className="flex items-center gap-4">
+                <UploadCloud size={34} className="text-indigo-400" />
+                <div>
+                  <p className="text-sm font-bold text-slate-700">Drag &amp; drop invoice here, or click to browse</p>
+                  <p className="text-xs font-medium text-slate-400">PDF, Excel, JPG, PNG (Max 10 MB). It is read and filled in automatically.</p>
+                </div>
+              </div>
+              <span className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-indigo-200 bg-white px-3.5 py-2 text-xs font-bold text-indigo-700 shadow-sm">
+                {uploadingFile ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} Browse File
+              </span>
+            </div>
+
+            {invoiceFile ? (
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-500"><FileText size={20} /></span>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold text-slate-700" title={invoiceFile}>{String(invoiceFile).split("/").pop()}</p>
+                    <p className="flex items-center gap-1 text-xs font-semibold text-emerald-600"><CheckCircle2 size={12} /> Attached</p>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
                   <button
                     onClick={() => {
                       const baseUrl = process.env.NEXT_PUBLIC_API_URL || "";
                       window.open(`${baseUrl}/uploads/${invoiceFile}`, "_blank", "noopener,noreferrer");
                     }}
-                    className="bg-indigo-50 text-indigo-600 p-3 rounded-xl hover:bg-indigo-100 transition-colors shadow-sm"
+                    className="rounded-lg border border-slate-200 p-2 text-slate-500 transition hover:bg-indigo-50 hover:text-indigo-600"
                     title="View Invoice"
                   >
-                    <FileText size={18} />
+                    <Eye size={16} />
                   </button>
-                )}
-                <button
-                  onClick={() => {
-                    const el = document.createElement("input");
-                    el.type = "file";
-                    el.accept = ".pdf,image/*";
-                    el.onchange = async (e) => {
-                       const file = e.target.files[0];
-                       if(!file) return;
-                       setUploadingFile(true);
-                       const formData = new FormData();
-                       formData.append("file", file);
-                       try {
-                         const res = await legacyApi.post(`/Inventory/UploadInvoice`, formData);
-                         setInvoiceFile(res.data.filePath);
-                         Swal.fire("Success", "Invoice attached successfully", "success");
-                         // Trigger an autosave if we have enough header info
-                         if(stockItems.length > 0) autoSaveDraft(stockItems[0], stockItems, 0);
-                       } catch(err) {
-                         Swal.fire("Error", "File upload failed", "error");
-                       } finally {
-                         setUploadingFile(false);
-                       }
-                    }
-                    el.click();
-                  }}
-                  className="bg-slate-800 text-white px-4 rounded-xl hover:bg-slate-700 transition-all shadow-sm"
-                >
-                  {uploadingFile ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
-                </button>
-              
-            </div>
+                  {!isFinalized && (
+                    <button onClick={removeInvoiceFile} className="rounded-lg border border-slate-200 p-2 text-slate-500 transition hover:bg-rose-50 hover:text-rose-600" title="Remove attachment">
+                      <Trash2 size={16} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white/60 px-4 py-3 text-xs font-semibold text-slate-400">No file attached</div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* BARCODE SCANNER / ITEM SEARCH */}
-      <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-6 mb-8">
-         <label className="flex items-center justify-between gap-2 mb-2">
-           <span className="text-xs font-bold text-indigo-700 uppercase flex items-center gap-2">
-             <Search size={14} /> {showItemSearch ? "Search Item by Name" : "Barcode Scan — Scan the item and press Enter (Alt+B)"}
-           </span>
-           <button
-             type="button"
-             disabled={isFinalized}
-             onClick={() => {
-               setShowItemSearch((prev) => !prev);
-               setItemSearchQuery("");
-               setItemSearchResults([]);
-             }}
-             title={showItemSearch ? "Switch back to barcode scan" : "Search item by name instead"}
-             className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-100 transition-colors disabled:opacity-50"
-           >
-             {showItemSearch ? <><X size={13} /> Close Search</> : <><Search size={13} /> Search by Name</>}
-           </button>
-         </label>
+      {/* ADD ITEMS: Barcode Scan / Search Item */}
+      <div className="mb-6 rounded-2xl border border-indigo-100 bg-gradient-to-br from-indigo-50/80 via-white to-indigo-50/40 p-6 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-white text-indigo-600 shadow-sm ring-1 ring-indigo-100"><Boxes size={18} /></span>
+          <h3 className="text-lg font-extrabold text-slate-800">Add Items to Stock In</h3>
+        </div>
 
-         {showItemSearch ? (
-           <div className="relative">
-             <Search size={20} className="absolute left-4 top-3.5 text-indigo-300" />
-             {searchingItems && <Loader2 size={18} className="absolute right-4 top-3.5 text-indigo-400 animate-spin" />}
-             <input
-               autoFocus
-               value={itemSearchQuery}
-               disabled={isFinalized}
-               onChange={(e) => setItemSearchQuery(e.target.value)}
-               className="w-full bg-white border-2 border-indigo-200 rounded-xl pl-12 pr-10 py-3 text-indigo-900 font-bold text-lg focus:ring-4 focus:ring-indigo-100 focus:border-indigo-400 outline-none transition-all shadow-sm placeholder:text-indigo-200 placeholder:font-medium placeholder:text-base disabled:bg-slate-100 disabled:border-slate-200 disabled:placeholder:text-slate-300"
-               placeholder={isFinalized ? "Locked — Finalized Record" : "Type item or variant name…"}
-             />
-             {itemSearchQuery.trim().length >= 2 && (
-               <div className="absolute z-20 mt-1 w-full bg-white border border-indigo-200 rounded-xl shadow-lg max-h-72 overflow-y-auto">
-                 {searchingItems ? (
-                   <div className="p-3 text-sm text-slate-400 flex items-center gap-2"><Loader2 size={14} className="animate-spin" /> Searching...</div>
-                 ) : itemSearchResults.length === 0 ? (
-                   <div className="p-3 text-sm text-slate-400">No items found</div>
-                 ) : (
-                   itemSearchResults.map((r) => (
-                     <button
-                       key={r.itemVariantId}
-                       type="button"
-                       onClick={() => handleItemSearchSelect(r)}
-                       className="w-full text-left px-4 py-2.5 hover:bg-indigo-50 border-b border-slate-100 last:border-0 transition-colors"
-                     >
-                       <div className="text-sm font-bold text-slate-800">{r.itemName}</div>
-                       <div className="text-xs text-slate-500">{r.variantCode}{r.hasSerialNumber ? " · Serial Tracked" : ""}</div>
-                     </button>
-                   ))
-                 )}
-               </div>
-             )}
-           </div>
-         ) : (
-           <div className="relative">
-              <Search size={20} className="absolute left-4 top-3.5 text-indigo-300" />
-              <input
-                id="barcode-scanner"
-                value={barcodeInput}
-                disabled={isFinalized}
-                onChange={(e) => setBarcodeInput(e.target.value)}
-                onKeyDown={handleBarcodeEnterPress}
-                className="w-full bg-white border-2 border-indigo-200 rounded-xl pl-12 pr-4 py-3 text-indigo-900 font-mono font-bold text-lg focus:ring-4 focus:ring-indigo-100 focus:border-indigo-400 outline-none transition-all shadow-sm placeholder:text-indigo-200 placeholder:font-sans placeholder:font-medium placeholder:text-base disabled:bg-slate-100 disabled:border-slate-200 disabled:placeholder:text-slate-300"
-                placeholder={isFinalized ? "Locked — Finalized Record" : "Scan barcode and press Enter…"}
-              />
-           </div>
-         )}
+        <div className="mb-4 inline-flex flex-wrap items-center gap-1 rounded-xl border border-indigo-100 bg-white p-1 shadow-sm">
+          <button
+            type="button"
+            disabled={isFinalized}
+            onClick={focusScanner}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition disabled:opacity-50 ${!showItemSearch ? "bg-indigo-600 text-white shadow-sm" : "text-slate-600 hover:bg-indigo-50"}`}
+          >
+            <ScanLine size={15} /> Barcode Scan
+          </button>
+          <button
+            type="button"
+            disabled={isFinalized}
+            onClick={() => { setShowItemSearch(true); setItemSearchQuery(""); setItemSearchResults([]); }}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition disabled:opacity-50 ${showItemSearch ? "bg-indigo-600 text-white shadow-sm" : "text-slate-600 hover:bg-indigo-50"}`}
+          >
+            <Search size={15} /> Search Item
+          </button>
+          <button
+            type="button"
+            disabled={isFinalized}
+            onClick={() => setCreateItemName("")}
+            className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold text-emerald-700 transition hover:bg-emerald-50 disabled:opacity-50"
+          >
+            <Plus size={15} /> Create Item
+          </button>
+        </div>
+
+        {showItemSearch ? (
+          <div className="relative">
+            <Search size={20} className="absolute left-4 top-3.5 text-indigo-300" />
+            {searchingItems && <Loader2 size={18} className="absolute right-4 top-3.5 animate-spin text-indigo-400" />}
+            <input
+              autoFocus
+              value={itemSearchQuery}
+              disabled={isFinalized}
+              onChange={(e) => setItemSearchQuery(e.target.value)}
+              className="w-full rounded-xl border-2 border-indigo-200 bg-white py-3 pl-12 pr-10 text-lg font-bold text-indigo-900 shadow-sm outline-none transition placeholder:text-base placeholder:font-medium placeholder:text-indigo-200 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 disabled:border-slate-200 disabled:bg-slate-100 disabled:placeholder:text-slate-300"
+              placeholder={isFinalized ? "Locked — Finalized Record" : "Type item or variant name…"}
+            />
+            {itemSearchQuery.trim().length >= 2 && (
+              <div className="absolute z-20 mt-1 max-h-72 w-full overflow-y-auto rounded-xl border border-indigo-200 bg-white shadow-lg">
+                {searchingItems ? (
+                  <div className="flex items-center gap-2 p-3 text-sm text-slate-400"><Loader2 size={14} className="animate-spin" /> Searching...</div>
+                ) : itemSearchResults.length === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm text-slate-500">
+                    <span>No items found</span>
+                    <button type="button" onClick={() => setCreateItemName(itemSearchQuery.trim())} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700">
+                      <Plus size={13} /> Create &quot;{itemSearchQuery.trim()}&quot; as a new item
+                    </button>
+                  </div>
+                ) : (
+                  itemSearchResults.map((r) => (
+                    <button
+                      key={r.itemVariantId}
+                      type="button"
+                      onClick={() => handleItemSearchSelect(r)}
+                      className="w-full border-b border-slate-100 px-4 py-2.5 text-left transition-colors last:border-0 hover:bg-indigo-50"
+                    >
+                      <div className="text-sm font-bold text-slate-800">{r.itemName}</div>
+                      <div className="text-xs text-slate-500">{r.variantCode}{r.hasSerialNumber ? " · Serial Tracked" : ""}</div>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="relative">
+            <ScanLine size={20} className="absolute left-4 top-3.5 text-indigo-300" />
+            <input
+              id="barcode-scanner"
+              value={barcodeInput}
+              disabled={isFinalized}
+              onChange={(e) => setBarcodeInput(e.target.value)}
+              onKeyDown={handleBarcodeEnterPress}
+              className="w-full rounded-xl border-2 border-indigo-200 bg-white py-3 pl-12 pr-24 font-mono text-lg font-bold text-indigo-900 shadow-sm outline-none transition placeholder:font-sans placeholder:text-base placeholder:font-medium placeholder:text-indigo-200 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 disabled:border-slate-200 disabled:bg-slate-100 disabled:placeholder:text-slate-300"
+              placeholder={isFinalized ? "Locked — Finalized Record" : "Scan barcode and press Enter…"}
+            />
+            <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 rounded-md bg-indigo-100 px-2 py-1 text-[11px] font-bold text-indigo-600">Alt + B</span>
+          </div>
+        )}
       </div>
 
       {/* ITEMS DATA GRID */}
-      <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-sm mb-6">
+      <div className="mb-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200">
+                <th className="py-3 px-4 text-xs font-bold text-slate-500 tracking-wider w-12">#</th>
                 <th className="py-3 px-4 text-xs font-bold text-slate-500 tracking-wider">Barcode</th>
                 <th className="py-3 px-4 text-xs font-bold text-slate-500 tracking-wider">Item</th>
                 <th className="py-3 px-4 text-xs font-bold text-slate-500 tracking-wider">Variant</th>
@@ -1440,6 +1646,7 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
                       key={index} 
                       className="border-b border-slate-100 hover:bg-slate-50 transition-colors"
                     >
+                      <td className="p-4 text-xs font-bold text-slate-400 tabular-nums">{index + 1}</td>
                       <td className="p-4">
                         <div className="flex items-center gap-3">
                           <div className="flex flex-col">
@@ -1525,8 +1732,18 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
                 })
               ) : (
                 <tr>
-                   <td colSpan="9" className="py-12 px-6 text-center text-slate-400 font-medium bg-slate-50">
-                      Grid is empty. Scan an item above to add to draft.
+                   <td colSpan="10" className="bg-white px-6 py-14">
+                      <div className="flex flex-col items-center text-center">
+                        <span className="mb-3 flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-300"><Boxes size={34} /></span>
+                        <p className="text-base font-extrabold text-slate-700">No items added yet</p>
+                        <p className="mt-1 max-w-md text-sm font-medium text-slate-400">Scan a barcode, search an item, or use bulk add to add items to this Stock In.</p>
+                        {!isFinalized && (
+                          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                            <button type="button" onClick={focusScanner} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow-sm transition hover:border-indigo-300 hover:text-indigo-700"><ScanLine size={14} /> Scan Item</button>
+                            <button type="button" onClick={() => { setShowItemSearch(true); setItemSearchQuery(""); setItemSearchResults([]); }} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow-sm transition hover:border-indigo-300 hover:text-indigo-700"><Search size={14} /> Search Item</button>
+                          </div>
+                        )}
+                      </div>
                    </td>
                 </tr>
               )}
@@ -1535,64 +1752,76 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
         </div>
       </div>
 
-      <div className="flex flex-col md:flex-row justify-between items-center mb-10 bg-slate-800 rounded-2xl p-6 text-white shadow-lg">
-         <div className="flex gap-10">
+      <div className="sticky bottom-3 z-20 mb-6 flex flex-col items-stretch gap-4 rounded-2xl bg-gradient-to-r from-slate-900 to-indigo-950 p-4 text-white shadow-xl shadow-slate-900/20 md:flex-row md:items-center md:justify-between md:p-5">
+        <div className="flex flex-wrap items-center gap-6">
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 text-indigo-200"><Package size={20} /></span>
             <div>
-               <div className="text-slate-400 text-xs font-bold uppercase tracking-wider mb-1">Total Quantity</div>
-               <div className="text-2xl font-black">{totals.qty}</div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Quantity</p>
+              <p className="text-2xl font-extrabold leading-tight tabular-nums">{totals.qty}</p>
             </div>
+          </div>
+          <span className="hidden h-10 w-px bg-white/15 md:block" />
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 text-emerald-300"><IndianRupee size={20} /></span>
             <div>
-               <div className="text-slate-400 text-xs font-bold uppercase tracking-wider mb-1">Total Amount</div>
-               <div className="text-2xl font-black font-mono tracking-tight text-emerald-400">
-                 ₹ {roundedTotal.rounded.toFixed(2)}
-               </div>
-               <label className="flex items-center gap-1.5 mt-1 text-[11px] font-bold text-slate-300 cursor-pointer">
-                 <input
-                   type="checkbox"
-                   checked={roundOffOn}
-                   disabled={isFinalized}
-                   onChange={(e) => {
-                     applyRoundOff(e.target.checked);
-                     if (stockItems.length > 0) autoSaveDraft(stockItems[0], stockItems, 0);
-                   }}
-                   className="w-3.5 h-3.5 accent-emerald-500"
-                 />
-                 Round Off
-               </label>
-               {roundedTotal.diff !== 0 && (
-                 <div className="text-[11px] text-slate-400 font-mono mt-0.5">
-                   Sub Total ₹ {totals.amount.toFixed(2)} · Round Off {roundedTotal.diff > 0 ? "+" : ""}{roundedTotal.diff.toFixed(2)}
-                 </div>
-               )}
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Amount</p>
+              <p className="font-mono text-2xl font-extrabold leading-tight tracking-tight text-emerald-400 tabular-nums">₹ {roundedTotal.rounded.toFixed(2)}</p>
+              {roundedTotal.diff !== 0 && (
+                <p className="font-mono text-[11px] text-slate-400">Sub Total ₹ {totals.amount.toFixed(2)} · Round Off {roundedTotal.diff > 0 ? "+" : ""}{roundedTotal.diff.toFixed(2)}</p>
+              )}
             </div>
-         </div>
+          </div>
+          <label className={`flex items-center gap-2.5 text-sm font-bold text-slate-200 ${isFinalized ? "opacity-60" : "cursor-pointer"}`}>
+            <input
+              type="checkbox"
+              checked={roundOffOn}
+              disabled={isFinalized}
+              onChange={(e) => {
+                applyRoundOff(e.target.checked);
+                if (stockItems.length > 0) autoSaveDraft(stockItems[0], stockItems, 0);
+              }}
+              className="peer sr-only"
+            />
+            <span className="relative h-6 w-11 rounded-full bg-white/20 transition peer-checked:bg-emerald-500 after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:transition peer-checked:after:translate-x-5" />
+            Round Off
+          </label>
+        </div>
 
-         <div className="mt-4 md:mt-0 flex gap-3">
-            {isFinalized ? (
-               <>
-                 <button
-                    onClick={handleRevertStockIn}
-                    className="bg-amber-500 hover:bg-amber-600 text-white px-6 py-4 rounded-xl font-black flex items-center justify-center gap-2 transition-all shadow-md hover:shadow-lg text-lg"
-                 >
-                    <Edit size={24} /> Edit (Revert)
-                 </button>
-                 <button
-                    onClick={resetForm}
-                    className="bg-indigo-600 hover:bg-indigo-700 text-white px-8 py-4 rounded-xl font-black flex items-center justify-center gap-3 transition-all shadow-md hover:shadow-lg hover:-translate-y-0.5 text-lg"
-                 >
-                    <PackagePlus size={24} /> New Inward
-                 </button>
-               </>
-            ) : (
-               <button
-                  onClick={finalizeStockIn}
-                  className="bg-emerald-500 hover:bg-emerald-600 text-white px-8 py-4 rounded-xl font-black flex items-center justify-center gap-3 transition-all shadow-md hover:shadow-lg disabled:opacity-50 hover:-translate-y-0.5 text-lg"
-                  disabled={stockItems.length === 0}
-               >
-                  <CheckCircle2 size={24} /> Finalize Stock In
-               </button>
-            )}
-         </div>
+        <div className="flex flex-wrap items-center gap-3">
+          {isFinalized ? (
+            <>
+              <button
+                onClick={handleRevertStockIn}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-500 px-5 py-3 text-sm font-extrabold text-white shadow-md transition hover:bg-amber-600"
+              >
+                <Edit size={18} /> Edit (Revert)
+              </button>
+              <button
+                onClick={resetForm}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-extrabold text-white shadow-md transition hover:-translate-y-0.5 hover:bg-indigo-700"
+              >
+                <PackagePlus size={18} /> New Inward
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                onClick={saveAsDraft}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-white px-5 py-3 text-sm font-extrabold text-slate-800 shadow-md transition hover:bg-slate-100"
+              >
+                <Save size={18} /> Save as Draft
+              </button>
+              <button
+                onClick={finalizeStockIn}
+                disabled={stockItems.length === 0}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 py-3 text-sm font-extrabold text-white shadow-md transition hover:-translate-y-0.5 hover:bg-emerald-600 disabled:opacity-50 disabled:hover:translate-y-0"
+              >
+                <CheckCircle2 size={18} /> Finalize Stock In
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       </>
@@ -1666,6 +1895,12 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
                     >
                       Apply
                     </button>
+                    <button
+                      onClick={clearDateFilter}
+                      className="bg-white hover:bg-rose-50 text-rose-600 px-4 py-2 rounded-xl font-bold text-[10px] uppercase tracking-wider flex items-center gap-2 transition-all border border-rose-200"
+                    >
+                      Clear
+                    </button>
                     <button 
                       onClick={handleExportExcel}
                       disabled={exporting}
@@ -1683,12 +1918,20 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
             </div>
          </div>
 
+         <FilterChips
+            className="mb-3"
+            onClearAll={clearDateFilter}
+            chips={[
+               dayFilter !== "all" && { key: "date", label: "Date", value: dayFilter === "custom" ? [startDate, endDate].filter(Boolean).join(" to ") || "Custom" : (dayOptionList.find((o) => o.key === dayFilter)?.label || dayFilter), onClear: clearDateFilter },
+            ].filter(Boolean)}
+         />
+
          <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-sm">
             <div className="overflow-x-auto">
                <table className="w-full text-left border-collapse">
                   <thead>
                      <tr className="bg-slate-50 border-b border-slate-200">
-                        
+                        <th className="py-4 px-4 text-xs font-bold text-slate-500 uppercase tracking-wider text-center w-14">#</th>
                         <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider">Invoice No</th>
                         <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider">Date</th>
                         <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider">Vendor</th>
@@ -1706,7 +1949,7 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
                            key={h.stockInId || index} 
                            className="border-b border-slate-100 hover:bg-slate-50 transition-colors"
                          >
-                          
+                          <td className="py-4 px-4 text-sm font-semibold text-slate-400 text-center">{(currentPage - 1) * pageSize + index + 1}</td>
                           <td className="py-4 px-6 text-sm font-bold text-slate-700">
                             <div className="flex items-center gap-3">
                                <div className="flex flex-col">
@@ -1771,7 +2014,7 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
                       );
                     })}
                      {historyItems.length === 0 && (
-                        <tr><td colSpan="8" className="py-8 text-center text-slate-500 font-medium">No records found</td></tr>
+                        <tr><td colSpan="9" className="p-6"><EmptyState icon={FileDown} title="No records found" hint={dayFilter !== "all" ? "Try a different date range" : "Nothing here yet"} actionLabel={dayFilter !== "all" ? "Clear date filter" : undefined} onAction={dayFilter !== "all" ? clearDateFilter : undefined} /></td></tr>
                      )}
                   </tbody>
                </table>
@@ -1779,70 +2022,21 @@ const StockIn = ({ onRefresh, initialDayFilter = "all", initialCustomStart = "",
 
             {/* Pagination Controls */}
             {totalRecords > 0 && (
-              <div className="bg-slate-50 border-t border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-4">
-                  <span className="text-sm text-slate-500 font-medium">
-                    Showing <span className="font-bold text-slate-700">{(currentPage - 1) * pageSize + 1}</span> to <span className="font-bold text-slate-700">{Math.min(currentPage * pageSize, totalRecords)}</span> of <span className="font-bold text-slate-700">{totalRecords}</span> entries
-                  </span>
-                  
-                  <div className="flex items-center gap-2">
-                    <select 
-                      className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-sm font-bold text-slate-600 outline-none focus:border-indigo-400 transition-all cursor-pointer"
-                      value={pageSize}
-                      onChange={(e) => {
-                        setPageSize(Number(e.target.value));
-                        setCurrentPage(1);
-                      }}
-                    >
-                      {[5, 10, 25, 50, 100].map(val => (
-                        <option key={val} value={val}>{val} per page</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button 
-                    disabled={currentPage === 1}
-                    onClick={() => setCurrentPage(prev => prev - 1)}
-                    className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-indigo-600 disabled:opacity-30 disabled:hover:bg-transparent transition-all"
-                  >
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7" /></svg>
-                  </button>
-                  
-                  {/* Page Numbers */}
-                  <div className="flex items-center gap-1">
-                    {Array.from({ length: Math.min(5, Math.ceil(totalRecords / pageSize)) }, (_, i) => {
-                       const pageNum = i + 1; // Simplified for now
-                       return (
-                        <button
-                          key={pageNum}
-                          onClick={() => setCurrentPage(pageNum)}
-                          className={`w-10 h-10 rounded-lg text-sm font-bold transition-all ${
-                            currentPage === pageNum ? 'bg-indigo-600 text-white shadow-md shadow-indigo-100' : 'text-slate-600 hover:bg-white hover:text-indigo-600'
-                          }`}
-                        >
-                          {pageNum}
-                        </button>
-                       );
-                    })}
-                  </div>
-
-                  <button 
-                    disabled={currentPage >= Math.ceil(totalRecords / pageSize)}
-                    onClick={() => setCurrentPage(prev => prev + 1)}
-                    className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-indigo-600 disabled:opacity-30 disabled:hover:bg-transparent transition-all"
-                  >
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5l7 7-7 7" /></svg>
-                  </button>
-                </div>
-              </div>
+              <Pagination currentPage={currentPage} pageSize={pageSize} totalRecords={totalRecords} onPageChange={setCurrentPage} onPageSizeChange={(n) => { setPageSize(n); setCurrentPage(1); }} />
             )}
          </div>
       </div>
       )}
 
       {/* MODAL: ADD VENDOR */}
+      {createItemName !== null && (
+        <QuickCreateItem
+          initialName={createItemName}
+          onClose={() => setCreateItemName(null)}
+          onCreated={(variantData) => { setCreateItemName(null); handleItemSearchSelect(variantData); }}
+        />
+      )}
+
       {showAddVendor && (
          <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
             <div className="bg-white rounded-2xl p-6 w-full max-w-sm shadow-xl animate-in fade-in zoom-in-95 duration-200">

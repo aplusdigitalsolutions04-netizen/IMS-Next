@@ -172,6 +172,12 @@ export default function NotificationPanel() {
     const titleLower = (notif.title || "").toLowerCase();
     const messageLower = (notif.message || "").toLowerCase();
 
+    // C-S Transfer notifications (older ones carry only the transfer id as link) open their own pages, not the main Billing.
+    if (notif.type === "stock-transfer") {
+      router.push(titleLower.includes("bill to make") || titleLower.includes("for billing") || titleLower.includes("returned") ? "/stockTransferBilling" : titleLower.includes("to approve") ? "/stockTransferIncoming" : "/stockTransferSent");
+      return;
+    }
+
     if (titleLower.includes("billing") || messageLower.includes("billing")) {
       router.push("/billing");
     } else if (

@@ -1,10 +1,34 @@
 "use client";
+import EmptyState from "@/components/common/EmptyState";
+import { SkeletonCards, SkeletonRows } from "@/components/common/Skeleton";
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { PackageSearch, Search, Layers, TrendingUp, AlertTriangle, FileDown, Loader2, Hash, X, Trash2, List, LayoutGrid } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import Swal from 'sweetalert2';
 import { useToast } from '@/lib/client/ToastContext';
+import Pagination from "@/components/common/Pagination";
+
+// The Item Master specifications of a variant as small tags, plus the serial numbers that matched the search box.
+const SpecChips = ({ item }) => {
+  const specs = item.specDetails || [];
+  const serials = item.matchedSerials || [];
+  if (!specs.length && !serials.length) return null;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+      {serials.map((s) => (
+        <span key={s.serialNumber} title={`Serial number matched - ${s.status || ""}`} className="px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-mono font-bold">
+          S/N {s.serialNumber}{s.status && s.status !== "Available" ? ` (${s.status})` : ""}
+        </span>
+      ))}
+      {specs.map((sp, i) => (
+        <span key={`${sp.specName}-${i}`} className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-semibold">
+          <span className="text-slate-400">{sp.specName}:</span> {sp.value}
+        </span>
+      ))}
+    </div>
+  );
+};
 
 const CurrentStock = () => {
   const toast = useToast();
@@ -13,6 +37,7 @@ const CurrentStock = () => {
   const [activeBrandId, setActiveBrandId] = useState("all");
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [hideZero, setHideZero] = useState(false); // leave out the variants whose stock is 0
   const [viewMode, setViewMode] = useState('list'); // 'list' | 'card'
 
   // Pagination states
@@ -128,7 +153,7 @@ const CurrentStock = () => {
   useEffect(() => {
     fetchCurrentStock(currentPage, pageSize);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPage, pageSize, activeBrandId, searchTerm]);
+  }, [currentPage, pageSize, activeBrandId, searchTerm, hideZero]);
 
   // Uses the Brand *dropdown* endpoint, not GetBrandList — this is just a
   // filter for Current Stock, not the Brand Master screen, so it shouldn't
@@ -154,7 +179,8 @@ const CurrentStock = () => {
           page,
           limit,
           brandId: activeBrandId,
-          search: searchTerm
+          search: searchTerm,
+          ...(hideZero ? { hideZero: 1 } : {})
         },
         headers: { Authorization: `Bearer ${sessionStorage.getItem("pt_auth_token")}` }
       });
@@ -183,7 +209,7 @@ const CurrentStock = () => {
     setExportingExcel(true);
     try {
       const response = await axios.get(`${process.env.NEXT_PUBLIC_API_URL || ""}/Inventory/ExportCurrentStock`, {
-        params: { brandId: activeBrandId, search: searchTerm },
+        params: { brandId: activeBrandId, search: searchTerm, ...(hideZero ? { hideZero: 1 } : {}) },
         headers: { Authorization: `Bearer ${sessionStorage.getItem("pt_auth_token")}` },
       });
       const rows = response.data?.data || [];
@@ -218,7 +244,7 @@ const CurrentStock = () => {
   // Reset page when brand or search changes
   useEffect(() => {
     setCurrentPage(1);
-  }, [activeBrandId, searchTerm]);
+  }, [activeBrandId, searchTerm, hideZero]);
 
 
 
@@ -319,12 +345,16 @@ const CurrentStock = () => {
           <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={20} />
           <input
             type="text"
-            placeholder="Search by Item Name or Variant Name..."
+            placeholder="Search by item, variant, serial number or specification..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-12 pr-4 py-3 text-slate-800 font-medium focus:ring-2 focus:ring-indigo-100 outline-none transition-all"
           />
         </div>
+        <label className={`flex items-center gap-2 px-4 py-3 rounded-xl border text-sm font-bold cursor-pointer shrink-0 transition-colors ${hideZero ? 'bg-indigo-50 border-indigo-300 text-indigo-700' : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'}`} title="Leave out the items whose stock is 0">
+          <input type="checkbox" checked={hideZero} onChange={(e) => setHideZero(e.target.checked)} className="accent-indigo-600 w-4 h-4" />
+          Hide zero stock
+        </label>
         <div className="flex items-center gap-1 bg-slate-100 rounded-xl p-1 shrink-0">
           <button
             onClick={() => setViewMode('list')}
@@ -354,14 +384,9 @@ const CurrentStock = () => {
       {/* List / Card view */}
       {viewMode === 'card' ? (
         loading ? (
-          <div className="flex justify-center py-16">
-            <div className="animate-spin w-8 h-8 border-4 border-indigo-200 border-t-indigo-600 rounded-full"></div>
-          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"><SkeletonCards count={8} /></div>
         ) : stockData.length === 0 ? (
-          <div className="flex flex-col items-center justify-center text-slate-400 py-16">
-            <PackageSearch size={48} className="mb-3 opacity-20" />
-            <p className="font-medium">No stock data found</p>
-          </div>
+          <EmptyState icon={PackageSearch} title="No stock data found" hint={searchTerm ? "Try a different search" : ""} actionLabel={searchTerm ? "Clear search" : undefined} onAction={() => setSearchTerm("")} />
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {stockData.map((item, index) => (
@@ -380,6 +405,7 @@ const CurrentStock = () => {
                     <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-600 text-[10px] font-bold uppercase tracking-wide">{item.brandName}</span>
                   )}
                 </div>
+                <div className="mb-3"><SpecChips item={item} /></div>
                 <div className="flex items-center justify-between pt-3 border-t border-slate-100">
                   <span className="text-xs text-slate-500">Stock: <span className="font-bold text-slate-800">{item.availablePCS || 0}</span></span>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
@@ -407,20 +433,11 @@ const CurrentStock = () => {
           </thead>
           <tbody className="divide-y divide-slate-100">
             {loading ? (
-              <tr>
-                <td colSpan="6" className="p-8 text-center">
-                  <div className="flex justify-center">
-                    <div className="animate-spin w-8 h-8 border-4 border-indigo-200 border-t-indigo-600 rounded-full"></div>
-                  </div>
-                </td>
-              </tr>
+              <SkeletonRows rows={8} cols={6} />
             ) : stockData.length === 0 ? (
               <tr>
                 <td colSpan="6" className="p-8 text-center">
-                  <div className="flex flex-col items-center justify-center text-slate-400">
-                    <PackageSearch size={48} className="mb-3 opacity-20" />
-                    <p className="font-medium">No stock data found</p>
-                  </div>
+                  <EmptyState icon={PackageSearch} title="No stock data found" hint={searchTerm ? "Try a different search" : ""} actionLabel={searchTerm ? "Clear search" : undefined} onAction={() => setSearchTerm("")} />
                 </td>
               </tr>
             ) : (
@@ -437,6 +454,7 @@ const CurrentStock = () => {
                   </td>
                   <td className="p-4">
                     <span className="font-medium text-slate-600">{item.variantName}</span>
+                    <SpecChips item={item} />
                   </td>
                   <td className="p-4 text-right">
                     <span className={`inline-flex items-center justify-center min-w-[3rem] px-2 py-1 rounded-lg text-sm font-black ${
@@ -466,59 +484,7 @@ const CurrentStock = () => {
       )}
       {/* Pagination Controls */}
       {totalRecords > 0 && (
-        <div className="bg-slate-50 border-t border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between gap-4 mt-4 rounded-b-2xl">
-          <div className="flex items-center gap-4">
-            <span className="text-sm text-slate-500 font-medium">
-              Showing <span className="font-bold text-slate-700">{(currentPage - 1) * pageSize + 1}</span> to <span className="font-bold text-slate-700">{Math.min(currentPage * pageSize, totalRecords)}</span> of <span className="font-bold text-slate-700">{totalRecords}</span> entries
-            </span>
-            <div className="flex items-center gap-2">
-              <select 
-                className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-sm font-bold text-slate-600 outline-none focus:border-indigo-400 transition-all cursor-pointer"
-                value={pageSize}
-                onChange={(e) => {
-                  setPageSize(Number(e.target.value));
-                  setCurrentPage(1);
-                }}
-              >
-                {[5, 10, 25, 50, 100].map(val => (
-                  <option key={val} value={val}>{val} per page</option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button 
-              disabled={currentPage === 1}
-              onClick={() => setCurrentPage(prev => prev - 1)}
-              className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-indigo-600 disabled:opacity-30 disabled:hover:bg-transparent transition-all"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7" /></svg>
-            </button>
-            <div className="flex items-center gap-1">
-              {Array.from({ length: Math.min(5, Math.ceil(totalRecords / pageSize)) }, (_, i) => {
-                 const pageNum = i + 1;
-                 return (
-                  <button
-                    key={pageNum}
-                    onClick={() => setCurrentPage(pageNum)}
-                    className={`w-10 h-10 rounded-lg text-sm font-bold transition-all ${
-                      currentPage === pageNum ? 'bg-indigo-600 text-white shadow-md shadow-indigo-100' : 'text-slate-600 hover:bg-white hover:text-indigo-600'
-                    }`}
-                  >
-                    {pageNum}
-                  </button>
-                 );
-              })}
-            </div>
-            <button 
-              disabled={currentPage >= Math.ceil(totalRecords / pageSize)}
-              onClick={() => setCurrentPage(prev => prev + 1)}
-              className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-indigo-600 disabled:opacity-30 disabled:hover:bg-transparent transition-all"
-            >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5l7 7-7 7" /></svg>
-            </button>
-          </div>
-        </div>
+        <Pagination currentPage={currentPage} pageSize={pageSize} totalRecords={totalRecords} onPageChange={setCurrentPage} onPageSizeChange={(n) => { setPageSize(n); setCurrentPage(1); }} />
       )}
 
       {serialModalVariant && (

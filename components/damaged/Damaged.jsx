@@ -1,4 +1,5 @@
 "use client";
+import { getPrefs } from "@/lib/client/preferences";
 import React, { useState } from "react";
 import Swal from 'sweetalert2';
 
@@ -9,7 +10,9 @@ import {
 } from "lucide-react"; 
 import { format } from "date-fns";
 import DayFilterSelect from "@/components/common/DayFilterSelect";
-import { getDayFilterRange, isWithinDayFilter } from "@/lib/client/dayFilter";
+import FilterChips from "@/components/common/FilterChips";
+import EmptyState from "@/components/common/EmptyState";
+import { getDayFilterRange, isWithinDayFilter, useDayFilterOptions } from "@/lib/client/dayFilter";
 import axios from "axios";
 import { printerService } from "@/lib/services/api";
 import { useToast } from "@/lib/client/ToastContext";
@@ -38,9 +41,14 @@ export default function Damaged({ returns = [], onRefresh, currentUser, initialD
 
   const [searchTerm, setSearchTerm] = useState("");
   const [dayFilter, setDayFilter] = useState(initialDayFilter);
+  // My Preferences > default time filter (a link that carries its own ?day= keeps that)
+  useEffect(() => { const d = getPrefs().dayFilter; if (d && initialDayFilter === "all") setDayFilter(d); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [customStart, setCustomStart] = useState(initialCustomStart);
   const [customEnd, setCustomEnd] = useState(initialCustomEnd);
   const dayRange = getDayFilterRange(dayFilter, customStart, customEnd);
+  const dayOptionList = useDayFilterOptions();
+  const anyFilterOn = dayFilter !== "all" || !!searchTerm;
+  const clearAllFilters = () => { setDayFilter("all"); setCustomStart(""); setCustomEnd(""); setSearchTerm(""); };
   const [deleting, setDeleting] = useState(null); // ✅ Track deleting state
   const [editingItem, setEditingItem] = useState(null);
   const [editForm, setEditForm] = useState({ condition: "Damaged", repairCost: "" });
@@ -228,7 +236,7 @@ export default function Damaged({ returns = [], onRefresh, currentUser, initialD
                 Attention Required
               </span>
             </div>
-            <h1 className="text-xl font-extrabold text-slate-800 tracking-tight">Damaged Inventory</h1>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-800">Damaged Inventory</h1>
             <p className="text-xs text-slate-500">Items returned as defective or damaged</p>
           </div>
 
@@ -265,6 +273,14 @@ export default function Damaged({ returns = [], onRefresh, currentUser, initialD
           </div>
         </div>
       </div>
+
+      <FilterChips
+        onClearAll={clearAllFilters}
+        chips={[
+          searchTerm && { key: "search", label: "Search", value: searchTerm, onClear: () => setSearchTerm("") },
+          dayFilter !== "all" && { key: "date", label: "Date", value: dayFilter === "custom" ? [customStart, customEnd].filter(Boolean).join(" to ") || "Custom" : (dayOptionList.find((o) => o.key === dayFilter)?.label || dayFilter), onClear: () => { setDayFilter("all"); setCustomStart(""); setCustomEnd(""); } },
+        ].filter(Boolean)}
+      />
 
       {/* Stats Card */}
       <div className="bg-gradient-to-r from-red-50 to-rose-50 border border-red-100 p-5 rounded-2xl flex items-center justify-between shadow-sm relative overflow-hidden">
@@ -430,6 +446,9 @@ export default function Damaged({ returns = [], onRefresh, currentUser, initialD
               {damagedItems.length === 0 && (
                 <tr>
                   <td colSpan="9" className="p-12 text-center">
+                    {anyFilterOn ? (
+                      <EmptyState icon={AlertTriangle} title="No damaged items match" hint="Try different filters or a different search" actionLabel="Clear filters and search" onAction={clearAllFilters} />
+                    ) : (
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-16 h-16 bg-emerald-50 rounded-full flex items-center justify-center mb-2">
                         <AlertTriangle size={32} className="text-emerald-400" />
@@ -439,6 +458,7 @@ export default function Damaged({ returns = [], onRefresh, currentUser, initialD
                         {searchTerm ? "Try a different search term" : "Your inventory is in good health! ✅"}
                       </p>
                     </div>
+                    )}
                   </td>
                 </tr>
               )}

@@ -4,6 +4,8 @@ import { authenticateRequest, requireAuth, requirePermission, hasAllCompaniesAcc
 import { callOpenAIContract, callOpenAIVisionContract, checkOpenAIKey } from "@/lib/aiParse";
 import { saveUploadedFile, getCompanyName } from "@/lib/upload";
 import { withErrorHandling } from "@/lib/apiResponse";
+import { fillHsn } from "@/lib/hsnSuggest";
+import { pdfToPngBase64 } from "@/lib/pdfToImage";
 import { mysqlPool } from "@/lib/db";
 import { isSameCompany } from "@/lib/companyMatch";
 import { parseJsonArray } from "@/lib/helpers";
@@ -32,8 +34,17 @@ export const POST = withErrorHandling(async (request) => {
       const pdf = await getDocumentProxy(new Uint8Array(buffer));
       const { text: rawText } = await extractText(pdf, { mergePages: true });
       const text = (rawText || "").trim();
-      if (!text) throw new ApiError(422, "Could not extract text from PDF — it may be a scanned image PDF. Try uploading as JPG/PNG.");
-      ({ data: extracted, usage: tokenUsage } = await callOpenAIContract(text, meta));
+      if (text) {
+        ({ data: extracted, usage: tokenUsage } = await callOpenAIContract(text, meta));
+      } else {
+        // a scan or photo saved as PDF has no text: draw its pages as a picture and let the AI read that
+        let img;
+        try { img = await pdfToPngBase64(buffer); } catch (e) {
+          console.error("[ai] contracts/parse: could not draw the scanned PDF:", e?.message || e);
+          throw new ApiError(422, "This PDF has no readable text and could not be turned into a picture on the server. Upload it as JPG/PNG instead.");
+        }
+        ({ data: extracted, usage: tokenUsage } = await callOpenAIVisionContract(img.base64, "image/png", meta));
+      }
     } else if (mimeType.startsWith("image/")) {
       const base64 = buffer.toString("base64");
       ({ data: extracted, usage: tokenUsage } = await callOpenAIVisionContract(base64, mimeType, meta));
@@ -45,6 +56,9 @@ export const POST = withErrorHandling(async (request) => {
     console.error("[ai] contracts/parse error:", err.stack || err.message);
     throw new ApiError(500, err.message || "AI contract parsing failed");
   }
+
+  // Products with no usable HSN get one from memory, Item Master or AI (never blocks the upload).
+  if (extracted && Array.isArray(extracted.products)) extracted.products = await fillHsn(extracted.products, user);
 
   const companyName = await getCompanyName(user.companyId);
   const saved = await saveUploadedFile(file, { prefix: "contract", folder: "contract", companyName });

@@ -1,32 +1,33 @@
 "use client";
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, KeyRound, Loader2, Save, Check, CheckSquare, Square, Search, Eye, Pencil } from "lucide-react";
+import { ArrowLeft, KeyRound, Loader2, Save, Check, CheckSquare, Square, Search, Eye, Pencil, AlertTriangle } from "lucide-react";
 import Swal from "sweetalert2";
 import { printerService } from "@/lib/services/api";
-import { PERMISSIONS_LIST, PERMISSION_GROUPS, EDIT_PERMISSIONS, GROUP_COLORS } from "@/components/users/constants";
+import { PERMISSIONS_LIST, EDIT_PERMISSIONS, GROUP_COLORS } from "@/components/users/constants";
+import { getViewLayout, getEditLayout, getDependencies } from "@/components/users/permissionLayout";
 
-// Edit Rights has no groups of its own (EDIT_PERMISSIONS is a flat list) —
-// bucket it the same way View Access is, reusing PERMISSION_GROUPS' names/
-// colors where they line up so the two sections read as one system.
-const EDIT_GROUP_COLOR_KEY = {
-  "Serials & Pricing": "indigo", Inventory: "sky", Orders: "violet", Operations: "rose",
-  "Master Data": "violet", "Admin & Analytics": "emerald", Email: "amber",
-};
-const EDIT_GROUP_ORDER = ["Serials & Pricing", "Inventory", "Orders", "Operations", "Master Data", "Admin & Analytics", "Email"];
-const EDIT_PERMISSION_GROUPS = EDIT_GROUP_ORDER
-  .map((name) => ({ name, color: EDIT_GROUP_COLOR_KEY[name], items: EDIT_PERMISSIONS.filter((ep) => ep.group === name) }))
-  .filter((g) => g.items.length > 0);
+// Both pickers follow the sidebar: the same sections and sub-menus, in the same order (see permissionLayout.js).
+function SectionHeading({ name, count }) {
+  return (
+    <div className="flex items-center gap-3 pt-2">
+      <h2 className="text-[11px] font-black uppercase tracking-[0.2em] text-slate-500">{name}</h2>
+      <span className="text-[11px] font-bold text-slate-400">{count}</span>
+      <div className="h-px flex-1 bg-slate-200" />
+    </div>
+  );
+}
 
 const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
 
 // One permission as a roomy toggle tile (checkbox + label) instead of a tiny chip.
-function Tile({ checked, onClick, label, Icon, accent }) {
+function Tile({ checked, onClick, label, Icon, accent, needs = [], missing = [] }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-left text-xs font-semibold transition-all ${
+      aria-pressed={!!checked}
+      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 text-xs font-semibold transition-all ${
         checked ? `${accent} shadow-sm` : "bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50"
       }`}
     >
@@ -34,7 +35,14 @@ function Tile({ checked, onClick, label, Icon, accent }) {
         {checked && <Check size={10} strokeWidth={3.5} />}
       </span>
       {Icon && <Icon size={12} className="shrink-0 opacity-70" />}
-      <span className="leading-tight">{label}</span>
+      <span className="leading-tight min-w-0">
+        {label}
+        {needs.length > 0 && (
+          <span className={`block text-[10px] font-semibold mt-0.5 ${checked && missing.length ? "text-rose-600" : checked ? "opacity-80" : "text-slate-400"}`} title={missing.length ? `Not given yet: ${missing.join(", ")}` : `Works only together with: ${needs.join(", ")}`}>
+            {checked && missing.length ? <span className="inline-flex items-center gap-1"><AlertTriangle size={10} /> Missing: {missing.join(", ")}</span> : <>Needs: {needs.join(", ")}</>}
+          </span>
+        )}
+      </span>
     </button>
   );
 }
@@ -111,17 +119,28 @@ export default function RolePermissions() {
     }
   };
 
+  const deps = useMemo(() => getDependencies(), []);
+  const labelOf = (pid) => PERMISSIONS_LIST.find((p) => p.id === pid)?.label || pid;
+  const missingFor = (needs, selected) => needs.filter((n) => !selected.includes(n));
+  // everything a selected permission needs that is not selected yet
+  const allMissing = useMemo(() => {
+    const out = new Set();
+    for (const pid of permsSelected) (deps.view[pid] || []).forEach((n) => { if (!permsSelected.includes(n)) out.add(n); });
+    for (const key of editPermsSelected) (deps.edit[key] || []).forEach((n) => { if (!permsSelected.includes(n)) out.add(n); });
+    return [...out];
+  }, [deps, permsSelected, editPermsSelected]);
+  const addMissing = () => setPermsSelected((prev) => [...new Set([...prev, ...allMissing])]);
+
   const q = query.trim().toLowerCase();
   const viewGroups = useMemo(
-    () => PERMISSION_GROUPS
-      .map((g) => ({ ...g, items: g.permissions.map((pid) => PERMISSIONS_LIST.find((p) => p.id === pid)).filter(Boolean) }))
-      .map((g) => ({ ...g, visible: q ? g.items.filter((p) => p.label.toLowerCase().includes(q)) : g.items }))
+    () => getViewLayout()
+      .map((g) => ({ ...g, visible: q ? g.items.filter((p) => p.label.toLowerCase().includes(q) || g.name.toLowerCase().includes(q) || g.section.toLowerCase().includes(q)) : g.items }))
       .filter((g) => g.visible.length > 0),
     [q]
   );
   const editGroups = useMemo(
-    () => EDIT_PERMISSION_GROUPS
-      .map((g) => ({ ...g, visible: q ? g.items.filter((ep) => ep.label.toLowerCase().includes(q)) : g.items }))
+    () => getEditLayout()
+      .map((g) => ({ ...g, visible: q ? g.items.filter((ep) => ep.label.toLowerCase().includes(q) || g.name.toLowerCase().includes(q) || g.section.toLowerCase().includes(q)) : g.items }))
       .filter((g) => g.visible.length > 0),
     [q]
   );
@@ -177,7 +196,7 @@ export default function RolePermissions() {
           <div className="flex items-center gap-4">
             <div className="relative">
               <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search permission..." className="w-56 pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-300" />
+              <input type="search" aria-label="Search permissions" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search permission..." className="w-56 pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-300" />
             </div>
             {tab === "view" ? (
               <SelectAllToggle allChecked={PERMISSIONS_LIST.every((p) => permsSelected.includes(p.id))} onClick={() => toggleGroupPerms(PERMISSIONS_LIST.map((p) => p.id))} className="text-slate-600" />
@@ -187,54 +206,73 @@ export default function RolePermissions() {
           </div>
         </div>
 
+        <p className="text-[11px] font-medium text-slate-500">A permission that works only together with another one shows <b>Needs: …</b> under its name. Every Edit Right needs the View Access of its own page.</p>
+        {allMissing.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3 bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 text-xs text-amber-900" role="status">
+            <AlertTriangle size={15} className="shrink-0" />
+            <span className="font-bold">Some selected permissions will not work yet: they need {allMissing.map(labelOf).join(", ")}.</span>
+            <button type="button" onClick={addMissing} className="ml-auto px-3 py-1.5 rounded-lg bg-amber-600 text-white font-bold hover:bg-amber-700">Add the missing ones</button>
+          </div>
+        )}
+
         {tab === "view" ? (
           <div className="space-y-4">
             {viewGroups.length === 0 && <div className="bg-white border border-dashed border-slate-200 rounded-2xl p-10 text-center text-slate-400 text-sm">No permission matches your search.</div>}
-            {viewGroups.map((group) => {
+            {viewGroups.map((group, gi) => {
               const gc = GROUP_COLORS[group.color];
               const ids = group.items.map((p) => p.id);
               const selectedCount = ids.filter((x) => permsSelected.includes(x)).length;
+              const firstOfSection = gi === 0 || viewGroups[gi - 1].section !== group.section;
               return (
-                <section key={group.name} className={`bg-white rounded-2xl border ${gc.border} shadow-sm overflow-hidden`}>
+                <React.Fragment key={`${group.section}-${group.name}`}>
+                {firstOfSection && <SectionHeading name={group.section} count={`${viewGroups.filter((g) => g.section === group.section).reduce((n, g) => n + g.items.length, 0)} permissions`} />}
+                <section className={`bg-white rounded-2xl border ${gc.border} shadow-sm overflow-hidden`}>
                   <div className={`flex items-center justify-between gap-3 px-4 py-2 ${gc.header}`}>
                     <div className="flex items-center gap-2">
-                      <group.icon size={14} className={gc.icon} />
-                      <h2 className={`text-xs font-black uppercase tracking-wider ${gc.text}`}>{group.name}</h2>
+                      {group.icon && <group.icon size={14} className={gc.icon} />}
+                      <h3 className={`text-xs font-black uppercase tracking-wider ${gc.text}`}>{group.name}</h3>
                       <span className={`text-[11px] font-bold ${gc.text} opacity-70`}>{selectedCount} / {ids.length}</span>
                     </div>
                     <SelectAllToggle allChecked={ids.every((x) => permsSelected.includes(x))} onClick={() => toggleGroupPerms(ids)} className={gc.text} />
                   </div>
                   <div className={`${gridCls} p-3`}>
                     {group.visible.map((p) => (
-                      <Tile key={p.id} checked={permsSelected.includes(p.id)} onClick={() => togglePerm(p.id)} label={p.label} Icon={p.icon} accent={gc.checked} />
+                      <Tile key={p.id} checked={permsSelected.includes(p.id)} onClick={() => togglePerm(p.id)} label={p.label} Icon={p.icon} accent={gc.checked}
+                        needs={(deps.view[p.id] || []).map(labelOf)} missing={missingFor(deps.view[p.id] || [], permsSelected).map(labelOf)} />
                     ))}
                   </div>
                 </section>
+                </React.Fragment>
               );
             })}
           </div>
         ) : (
           <div className="space-y-4">
             {editGroups.length === 0 && <div className="bg-white border border-dashed border-slate-200 rounded-2xl p-10 text-center text-slate-400 text-sm">No permission matches your search.</div>}
-            {editGroups.map((group) => {
+            {editGroups.map((group, gi) => {
               const gc = GROUP_COLORS[group.color];
               const keys = group.items.map((ep) => ep.key);
               const selectedCount = keys.filter((x) => editPermsSelected.includes(x)).length;
+              const firstOfSection = gi === 0 || editGroups[gi - 1].section !== group.section;
               return (
-                <section key={group.name} className={`bg-white rounded-2xl border ${gc.border} shadow-sm overflow-hidden`}>
+                <React.Fragment key={`${group.section}-${group.name}`}>
+                {firstOfSection && <SectionHeading name={group.section} count={`${editGroups.filter((g) => g.section === group.section).reduce((n, g) => n + g.items.length, 0)} actions`} />}
+                <section className={`bg-white rounded-2xl border ${gc.border} shadow-sm overflow-hidden`}>
                   <div className={`flex items-center justify-between gap-3 px-4 py-2 ${gc.header}`}>
                     <div className="flex items-center gap-2.5">
-                      <h2 className={`text-xs font-black uppercase tracking-wider ${gc.text}`}>{group.name}</h2>
+                      <h3 className={`text-xs font-black uppercase tracking-wider ${gc.text}`}>{group.name}</h3>
                       <span className={`text-[11px] font-bold ${gc.text} opacity-70`}>{selectedCount} / {keys.length}</span>
                     </div>
                     <SelectAllToggle allChecked={keys.every((x) => editPermsSelected.includes(x))} onClick={() => toggleGroupEditPerms(keys)} className={gc.text} />
                   </div>
                   <div className={`${gridCls} p-3`}>
                     {group.visible.map((ep) => (
-                      <Tile key={ep.key} checked={editPermsSelected.includes(ep.key)} onClick={() => toggleEditPerm(ep.key)} label={ep.label} Icon={ep.icon} accent="bg-amber-500 border-transparent text-white" />
+                      <Tile key={ep.key} checked={editPermsSelected.includes(ep.key)} onClick={() => toggleEditPerm(ep.key)} label={ep.label} Icon={ep.icon} accent="bg-amber-500 border-transparent text-white"
+                        needs={(deps.edit[ep.key] || []).map(labelOf)} missing={missingFor(deps.edit[ep.key] || [], permsSelected).map(labelOf)} />
                     ))}
                   </div>
                 </section>
+                </React.Fragment>
               );
             })}
           </div>

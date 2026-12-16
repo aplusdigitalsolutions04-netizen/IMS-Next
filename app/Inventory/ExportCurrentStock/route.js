@@ -21,6 +21,7 @@ export const GET = withErrorHandling(async (request) => {
   const { searchParams } = new URL(request.url);
   const brandId = searchParams.get("brandId");
   const search = searchParams.get("search");
+  const hideZero = searchParams.get("hideZero") === "1";
 
   // Deleting an item (DeleteItem route) only soft-deletes the item row
   // itself — its variants keep isDeleted = 0 — so this must exclude
@@ -33,9 +34,15 @@ export const GET = withErrorHandling(async (request) => {
     params.push(brandId);
   }
   if (search) {
-    whereClause += " AND (i.itemName LIKE ? OR v.variantName LIKE ?)";
-    params.push(`%${search}%`, `%${search}%`);
+    // item / variant name, a serial number of the variant (any status), or a specification value from Item Master
+    whereClause += ` AND (i.itemName LIKE ? OR v.variantName LIKE ?
+      OR EXISTS (SELECT 1 FROM inventorystockinserial ss WHERE ss.itemVariantId = v.itemVariantId AND ss.isDeleted = 0 AND ss.serialNumber LIKE ?)
+      OR EXISTS (SELECT 1 FROM inventoryitemvariantspecvalue sp WHERE sp.itemVariantId = v.itemVariantId AND sp.value LIKE ?))`;
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
   }
+  // Hide zero stock: a serialized item then only has its Available serials (a row without one has none left), and a
+  // plain item only when its quantity is above 0.
+  if (hideZero) whereClause += " AND ((i.isTrackable = 1 AND s.serialNumber IS NOT NULL) OR (i.isTrackable = 0 AND IFNULL(vs.availablePCS, 0) > 0))";
 
   const [rows] = await mysqlPool.query(
     `SELECT v.itemVariantId, v.variantName, i.itemName, i.itemCode as sku, u.unitName, i.isTrackable,

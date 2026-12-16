@@ -96,6 +96,88 @@ function SerialSearchSelect({ value, options, onChange, disabled }) {
   );
 }
 
+// Searchable model picker - replaces the plain "Select Model" dropdown, which listed every model with no way to
+// search. Type part of the model name to narrow the list. Drawn in <body> (like the serial picker) so the
+// modal's scroll area cannot cut it off.
+function ModelSearchSelect({ value, options, onChange }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [rect, setRect] = useState(null);
+  const inputRef = useRef(null);
+
+  const selected = options.find((o) => sameId(o.id || o.guid, value));
+
+  const { shown } = useMemo(() => {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = words.length
+      ? options.filter((o) => { const n = String(o.name || "").toLowerCase(); return words.every((w) => n.includes(w)); })
+      : options;
+    return { shown: list };
+  }, [options, query]);
+
+  useLayoutEffect(() => {
+    if (!open || !inputRef.current) return undefined;
+    const update = () => setRect(inputRef.current.getBoundingClientRect());
+    update();
+    window.addEventListener("scroll", update, true);
+    window.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("resize", update);
+    };
+  }, [open]);
+
+  const pick = (o) => {
+    onChange(o.id || o.guid);
+    setQuery("");
+    setOpen(false);
+  };
+
+  return (
+    <div className="relative">
+      <div className="relative">
+        <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+        <input
+          ref={inputRef}
+          type="text"
+          value={open ? query : (selected?.name || "")}
+          placeholder="Search model"
+          onFocus={() => { setQuery(""); setOpen(true); }}
+          onBlur={() => setTimeout(() => setOpen(false), 150)}
+          onChange={(e) => setQuery(e.target.value)}
+          className="w-full border border-slate-200 rounded-lg pl-8 pr-7 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-500 truncate"
+        />
+        <ChevronDown size={13} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+      </div>
+      {open && rect && typeof document !== "undefined" && createPortal(
+        <div
+          style={{ position: "fixed", top: rect.bottom + 4, left: rect.left, width: Math.max(rect.width, 320), maxHeight: Math.max(140, Math.min(300, window.innerHeight - rect.bottom - 16)) }}
+          className="z-[100] overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-lg"
+        >
+          {shown.length === 0 ? (
+            <div className="px-3 py-2 text-xs text-slate-400">No matching model</div>
+          ) : (
+            <>
+              {shown.map((o) => (
+                <button
+                  key={o.id || o.guid}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => pick(o)}
+                  className={"w-full text-left px-3 py-2 text-sm hover:bg-indigo-50 " + (sameId(o.id || o.guid, value) ? "bg-indigo-50 text-indigo-700 font-semibold" : "text-slate-700")}
+                >
+                  {o.name}
+                </button>
+              ))}
+            </>
+          )}
+        </div>,
+        document.body
+      )}
+    </div>
+  );
+}
+
 // Draft orders are created from Contract data with no real serial numbers —
 // each order_item just carries a product description + quantity. Before a
 // draft can become an active order, every item needs a real model assigned.
@@ -313,7 +395,8 @@ export default function ConfirmDraftModal({ batch, orderId, models, serials, onC
     return units.every((u) => u.modelGuid && u.serialGuid);
   });
 
-  const handleSubmit = async () => {
+  // sendToBilling: "Confirm & Send to Billing" - the confirmed order goes straight to Billing instead of staying in Order Processing
+  const handleSubmit = async (sendToBilling = false) => {
     setError("");
     if (!isComplete) {
       setError("Please select a model (and serial number, for serialized models) for every item — non-serialized items also need enough stock available.");
@@ -332,9 +415,10 @@ export default function ConfirmDraftModal({ batch, orderId, models, serials, onC
           nonSerialized,
           quantity: nonSerialized ? units.length : undefined,
           serialGuids: nonSerialized ? [] : units.map((u) => u.serialGuid),
+          units: nonSerialized ? undefined : units.map((u) => ({ modelGuid: u.modelGuid, serialGuid: u.serialGuid })),
         };
       });
-      await onConfirm(payload);
+      await onConfirm(payload, { sendToBilling: !!sendToBilling });
     } catch (err) {
       setError(err?.response?.data?.message || err.message || "Failed to confirm order.");
     } finally {
@@ -423,16 +507,13 @@ export default function ConfirmDraftModal({ batch, orderId, models, serials, onC
 
                 {nonSerialized ? (
                   <div className="flex flex-wrap items-center gap-3">
-                    <select
-                      className="flex-1 min-w-[180px] border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-500"
-                      value={units[0]?.modelGuid || ""}
-                      onChange={(e) => updateNonSerializedModel(itemKey, e.target.value)}
-                    >
-                      <option value="">Select Model</option>
-                      {allPickableModels.map((m) => (
-                        <option key={m.id || m.guid} value={m.id || m.guid}>{m.name}</option>
-                      ))}
-                    </select>
+                    <div className="flex-1 min-w-[180px]">
+                      <ModelSearchSelect
+                        value={units[0]?.modelGuid || ""}
+                        options={allPickableModels}
+                        onChange={(id) => updateNonSerializedModel(itemKey, id)}
+                      />
+                    </div>
                     <input
                       type="number"
                       min={1}
@@ -462,16 +543,11 @@ export default function ConfirmDraftModal({ batch, orderId, models, serials, onC
                   <div className="space-y-3">
                     {units.map((unit, idx) => (
                       <div key={idx} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-3">
-                        <select
-                          className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-500"
+                        <ModelSearchSelect
                           value={unit.modelGuid}
-                          onChange={(e) => updateUnit(itemKey, idx, "modelGuid", e.target.value)}
-                        >
-                          <option value="">Select Model</option>
-                          {allPickableModels.map((m) => (
-                            <option key={m.id || m.guid} value={m.id || m.guid}>{m.name}</option>
-                          ))}
-                        </select>
+                          options={allPickableModels}
+                          onChange={(id) => updateUnit(itemKey, idx, "modelGuid", id)}
+                        />
                         <SerialSearchSelect
                           value={unit.serialGuid}
                           disabled={!unit.modelGuid}
@@ -521,8 +597,17 @@ export default function ConfirmDraftModal({ batch, orderId, models, serials, onC
             </button>
           )}
           <button
-            onClick={handleSubmit}
+            onClick={() => handleSubmit(true)}
             disabled={submitting || savingSelections || catalogLoading || !isComplete}
+            title="Confirm the order and send it straight to Billing"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            <CheckCircle2 size={14} /> Confirm &amp; Send to Billing
+          </button>
+          <button
+            onClick={() => handleSubmit(false)}
+            disabled={submitting || savingSelections || catalogLoading || !isComplete}
+            title="Confirm the order and keep it in Order Processing"
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-60 disabled:cursor-not-allowed"
           >
             {submitting ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}

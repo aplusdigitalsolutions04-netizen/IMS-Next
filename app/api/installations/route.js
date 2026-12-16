@@ -5,11 +5,13 @@ import { authorizeInstallations } from "@/lib/installationsAuth";
 import { SELECT_INSTALLATION, INSTALL_REQUIRED_CONDITION } from "@/lib/installationsQuery";
 import { mapDispatchRow } from "@/lib/helpers";
 import { withErrorHandling } from "@/lib/apiResponse";
+import { ensureInstallationExtras } from "@/lib/installationExtras";
 
 export const GET = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   requireCompany(user);
   authorizeInstallations(user, "GET");
+  await ensureInstallationExtras();
 
   const [rows] = await mysqlPool.query(`
     ${SELECT_INSTALLATION}

@@ -1,4 +1,5 @@
 "use client";
+import InstallerSuggest from "@/components/installations/InstallerSuggest";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import Swal from "sweetalert2";
@@ -7,14 +8,14 @@ import { inventoryService } from "@/lib/services/inventoryService";
 import { clientsService } from "@/lib/services/clientsService";
 import { contractsService } from "@/lib/services/contractsService";
 import {
-  ArrowLeft, Package, Truck, ScanLine, Hash,
+  ArrowLeft, ArrowRight, Package, Truck, ScanLine, Hash,
   Trash2, CheckCircle, AlertCircle, Sparkles,
   IndianRupee, ShoppingCart, Layers, Calculator,
   Calendar, FileText, MapPin, Phone, Mail, User, UploadCloud,
   Wrench, Activity, CheckSquare, X, Eye, EyeOff,
   TrendingUp, TrendingDown, Clock, CreditCard,
   Plus, Minus, Database, Building2, ListChecks,
-  Zap, Shield, Box, CircleDot, Loader2, Users
+  Zap, Shield, Box, CircleDot, Loader2, Users, ChevronDown, Check
 } from "lucide-react";
 import MasterDropdown from "@/components/common/MasterDropdown";
 import SearchableSelect from "../common/SearchableSelect";
@@ -25,6 +26,70 @@ import { roundOff } from "@/lib/roundOff";
 
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "";
+
+// While a section's "Next" button checks its own fields, the form must not treat the resulting "invalid" events as a failed submit (which opens every section).
+let ndNextChecking = false;
+
+// A collapsible card: click the header to open or close it. The content stays mounted when closed (just hidden) so typed
+// values and the form's own validation keep working.
+function AccordionSection({ icon: Icon, title, summary, open, onToggle, required = false, id, nextTitle, onNext, children }) {
+  const filled = !open && !!summary;
+  // content may overflow (dropdown lists) only once the opening animation has finished
+  const [settled, setSettled] = useState(open);
+  const bodyRef = useRef(null);
+  const [nextMsg, setNextMsg] = useState("");
+  // "Next": stay here while something required is still empty (and say what), otherwise open the next section.
+  const goNextClick = () => {
+    const bad = bodyRef.current?.querySelector(":invalid");
+    if (bad) { setNextMsg(""); bad.focus?.(); ndNextChecking = true; try { bad.reportValidity?.(); } finally { ndNextChecking = false; } return; }
+    if (required) { setNextMsg("Fill in the required details of this section first."); return; }
+    setNextMsg("");
+    onNext();
+  };
+  return (
+    <div id={id} className={`nd-rise scroll-mt-4 rounded-2xl border bg-white transition-shadow duration-200 ${open ? "border-indigo-200 shadow-md" : "border-slate-200 shadow-sm hover:shadow-md"}`}>
+      <button
+        type="button"
+        onClick={() => { setSettled(false); onToggle(); }}
+        aria-expanded={open}
+        className="w-full flex items-center gap-3 px-4 py-3.5 text-left rounded-2xl"
+      >
+        <span className={`w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 transition-colors duration-200 ${open ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600"}`}>
+          {Icon && <Icon size={18} />}
+        </span>
+        <span className="text-[15px] font-bold text-slate-800">{title}</span>
+        {filled ? (
+          <span key={summary} className="nd-pop ml-1 min-w-0 flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-full px-2.5 py-0.5">
+            <CheckCircle size={12} className="flex-shrink-0" />
+            <span className="truncate">{summary}</span>
+          </span>
+        ) : !open && required ? (
+          <span className="ml-1 text-[11px] font-bold text-red-600 bg-red-50 border border-red-100 rounded-full px-2.5 py-0.5">Required</span>
+        ) : null}
+        <ChevronDown size={18} className={`ml-auto flex-shrink-0 transition-transform duration-300 ${open ? "rotate-180 text-indigo-600" : "text-slate-400"}`} />
+      </button>
+      <div
+        className={`grid transition-[grid-template-rows] duration-300 ease-out ${open ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}
+        onTransitionEnd={(e) => { if (e.target === e.currentTarget) setSettled(open); }}
+      >
+        <div className={`min-h-0 ${open && settled ? "overflow-visible" : "overflow-hidden"}`} inert={!open}>
+          <div ref={bodyRef} className={`px-4 pb-5 pt-4 space-y-4 border-t border-slate-100 transition-opacity duration-300 ${open ? "opacity-100" : "opacity-0"}`}>
+            {children}
+            {onNext && nextTitle && (
+              <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+                {nextMsg && <span className="mr-auto text-xs font-semibold text-red-600">{nextMsg}</span>}
+                <button type="button" onClick={goNextClick}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 active:scale-[.98]">
+                  Next: {nextTitle} <ArrowRight size={15} />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 const getAuthHeaders = () => {
   const token = sessionStorage.getItem("pt_auth_token");
@@ -47,6 +112,9 @@ export default function NewDispatch({
   const [itemType, setItemType] = useState("serialized"); // "serialized" | "nonSerialized"
   const [nonSerializedItemVariantId, setNonSerializedItemVariantId] = useState("");
   const [nonSerializedQty, setNonSerializedQty] = useState(1);
+  // The Bulk Shipment tab with Non-Serialized chosen works like the Mixed tab (several items, each with its own quantity,
+  // collected in batchList and sent through the bulk endpoint); Single keeps its one-item picker.
+  const isMixedLike = activeTab === "mixed" || (activeTab === "multiple" && itemType === "nonSerialized");
   // Ordered (by display_order, ascending duration) Care Pack options — the
   // array's own order IS the rank, so "only allow upgrading to something
   // longer than the serial's current Care Pack" is just "index > current
@@ -85,6 +153,9 @@ export default function NewDispatch({
   const canManage = currentUser?.role === 'Admin' || !!currentUser?.allow_edit_dispatch;
 
   const [error, setError] = useState("");
+  const [openSec, setOpenSec] = useState({ order: true, details: false, platform: false, items: false, pricing: false, batch: false, remarks: false });
+  // Only one section is open at a time: opening one closes the others.
+  const toggleSec = (k) => setOpenSec((o) => ({ order: false, details: false, platform: false, items: false, pricing: false, batch: false, remarks: false, [k]: !o[k] }));
   const [successMsg, setSuccessMsg] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -136,6 +207,8 @@ export default function NewDispatch({
     quantity: 1,
     status: "Order Confirmed",
     installationRequired: "No",
+    technicianName: "",
+    technicianContact: "",
     gemOrderType: "Direct Order",
     gemOrderDate: getInitialDate(0),
     gemLastDate: getInitialDate(15),
@@ -274,6 +347,7 @@ export default function NewDispatch({
     if (!client) return;
     setForm((f) => ({
       ...f,
+      clientGuid: client.guid, // keeps the chosen client shown in the Select Client box
       gemAddress: client.shippingAddress || f.gemAddress,
       gemBuyerAddress: client.buyerAddress || f.gemBuyerAddress,
       sameAsShippingAddress: !client.buyerAddress,
@@ -377,6 +451,19 @@ export default function NewDispatch({
       .catch((err) => console.error("Failed to load Item Master:", err.message))
       .finally(() => setLoadingItemMaster(false));
   }, [itemType, activeTab, itemMasterVariants.length]);
+
+  // options for the searchable Item picker (type any part of the item or variant name)
+  const itemMasterOptions = useMemo(
+    () => itemMasterVariants.map((v) => ({ value: String(v.itemVariantId), label: `${v.itemName} — ${v.variantName} (Stock: ${v.availablePCS ?? 0}${(Number(v.availablePCS) || 0) <= 0 ? " · OUT OF STOCK" : ""})` })),
+    [itemMasterVariants]
+  );
+
+  // the item picked in the Bulk / Mixed "Add Non-Serialized Item" box, and whether any of it is left to sell
+  const mixedNsVariant = useMemo(
+    () => itemMasterVariants.find((v) => String(v.itemVariantId) === String(mixedNsItemVariantId)),
+    [itemMasterVariants, mixedNsItemVariantId]
+  );
+  const mixedNsOutOfStock = !!mixedNsVariant && (Number(mixedNsVariant.availablePCS) || 0) <= 0;
 
   const selectedItemMasterVariant = useMemo(
     () => itemMasterVariants.find((v) => String(v.itemVariantId) === String(nonSerializedItemVariantId)),
@@ -644,7 +731,12 @@ export default function NewDispatch({
       .filter((item) => item.nonSerialized && String(item.itemVariantId) === String(variant.itemVariantId))
       .reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
     if (variant.availablePCS !== undefined && alreadyQueued + qty > variant.availablePCS) {
-      setError(`Only ${variant.availablePCS - alreadyQueued} more available for ${variant.itemName} — ${variant.variantName}.`);
+      const left = Math.max(variant.availablePCS - alreadyQueued, 0);
+      setError(
+        left === 0
+          ? `${variant.itemName} — ${variant.variantName} is out of stock (${variant.availablePCS} in stock${alreadyQueued ? `, ${alreadyQueued} already added to this order` : ""}). Add stock first or pick another item.`
+          : `Only ${left} more available for ${variant.itemName} — ${variant.variantName} (${variant.availablePCS} in stock${alreadyQueued ? `, ${alreadyQueued} already added` : ""}).`
+      );
       return;
     }
 
@@ -870,6 +962,8 @@ export default function NewDispatch({
         additionalDetails = {
           status: actualStatus,
           installationRequired: form.installationRequired === "Yes",
+          technicianName: form.installationRequired === "Yes" ? form.technicianName || undefined : undefined,
+          technicianContact: form.installationRequired === "Yes" ? form.technicianContact || undefined : undefined,
           orderType: form.gemOrderType,
           bidNumber:
             form.gemOrderType === "Bid" || form.gemOrderType === "PBP"
@@ -900,6 +994,8 @@ export default function NewDispatch({
         additionalDetails = {
           status: actualStatus,
           installationRequired: form.installationRequired === "Yes",
+          technicianName: form.installationRequired === "Yes" ? form.technicianName || undefined : undefined,
+          technicianContact: form.installationRequired === "Yes" ? form.technicianContact || undefined : undefined,
           orderDate: form.gemOrderDate,
           lastDeliveryDate: form.gemLastDate || null,
           contractFile: contractFilename,
@@ -921,6 +1017,8 @@ export default function NewDispatch({
         additionalDetails = {
           status: actualStatus,
           installationRequired: form.installationRequired === "Yes",
+          technicianName: form.installationRequired === "Yes" ? form.technicianName || undefined : undefined,
+          technicianContact: form.installationRequired === "Yes" ? form.technicianContact || undefined : undefined,
           orderDate: form.gemOrderDate || null,
           lastDeliveryDate: form.gemLastDate || null,
           invoiceNumber: form.invoiceNo || null,
@@ -951,7 +1049,7 @@ export default function NewDispatch({
 
       let createdDispatch = null;
 
-      if (activeTab === "mixed") {
+      if (isMixedLike) {
         if (batchList.length === 0) {
           setError("Please add at least one item to the order.");
           return;
@@ -1178,10 +1276,40 @@ export default function NewDispatch({
 
 
 
+  // "Next" buttons: the order of the sections that are on screen now, and where each one leads.
+  const secOrder = ["order", "details", form.platform ? "platform" : null, "items", (activeTab === "multiple" || activeTab === "mixed") && batchList.length > 0 ? "batch" : null, "remarks"].filter(Boolean);
+  const secTitles = { order: "Order info", details: "Order details", platform: `${form.platform} details`, items: "Items", batch: "Batch pricing", remarks: "Remarks" };
+  const nextTitleOf = (k) => { const n = secOrder[secOrder.indexOf(k) + 1]; return n ? secTitles[n] : ""; };
+  const goNext = (k) => {
+    const n = secOrder[secOrder.indexOf(k) + 1];
+    if (!n) return;
+    setOpenSec({ order: false, details: false, platform: false, items: false, pricing: false, batch: false, remarks: false, [n]: true });
+    setTimeout(() => document.getElementById(`nd-sec-${n}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 120);
+  };
+
   return (
     <div className="min-h-screen bg-slate-50">
+      <style>{`
+        @keyframes nd-pop { 0% { transform: scale(.6); opacity: 0 } 70% { transform: scale(1.08); opacity: 1 } 100% { transform: scale(1) } }
+        @keyframes nd-row { 0% { opacity: 0; transform: translateY(-8px); background-color: rgb(209 250 229) } 100% { opacity: 1; transform: none; background-color: transparent } }
+        @keyframes nd-shake { 0%,100% { transform: translateX(0) } 20% { transform: translateX(-6px) } 40% { transform: translateX(5px) } 60% { transform: translateX(-3px) } 80% { transform: translateX(2px) } }
+        @keyframes nd-drop { 0% { opacity: 0; transform: translateY(-10px) } 100% { opacity: 1; transform: none } }
+        @keyframes nd-rise { 0% { opacity: 0; transform: translateY(14px) } 100% { opacity: 1; transform: none } }
+        .nd-rise { animation: nd-rise .45s cubic-bezier(.2,.8,.2,1) both }
+        .nd-stagger > .nd-rise:nth-child(1) { animation-delay: 0ms }
+        .nd-stagger > .nd-rise:nth-child(2) { animation-delay: 70ms }
+        .nd-stagger > .nd-rise:nth-child(3) { animation-delay: 140ms }
+        .nd-stagger > .nd-rise:nth-child(4) { animation-delay: 210ms }
+        .nd-stagger > .nd-rise:nth-child(5) { animation-delay: 280ms }
+        .nd-stagger > .nd-rise:nth-child(n+6) { animation-delay: 350ms }
+        .nd-pop { animation: nd-pop .35s ease-out }
+        .nd-row { animation: nd-row .7s ease-out }
+        .nd-shake { animation: nd-drop .25s ease-out, nd-shake .45s .1s ease-in-out }
+        .nd-drop { animation: nd-drop .25s ease-out }
+        @media (prefers-reduced-motion: reduce) { .nd-pop, .nd-row, .nd-shake, .nd-drop, .nd-rise { animation: none } }
+      `}</style>
       <div className="max-w-[1380px] mx-auto px-4 py-5">
-        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] gap-5 items-start">
+        <div className={`grid grid-cols-1 gap-5 items-start ${itemType === "serialized" ? "xl:grid-cols-[minmax(0,1fr)_340px]" : ""}`}>
 
           {/* ═══ LEFT PANEL ═══ */}
           <div className="space-y-4">
@@ -1218,11 +1346,11 @@ export default function NewDispatch({
             </div>
 
             {/* ── Main Form Card ── */}
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm">
 
               {/* Tab Switcher */}
-              <div className="p-3 border-b border-slate-100 bg-slate-50/70">
-                <div className="flex gap-2">
+              <div className="p-3 border-b border-slate-100 bg-slate-50/70 rounded-t-2xl">
+                <div className="flex gap-1 p-1 bg-slate-200/60 rounded-2xl">
                   {[
                     { id: "single", label: "Single Item", icon: Package },
                     { id: "multiple", label: "Bulk Shipment", icon: Layers },
@@ -1265,34 +1393,46 @@ export default function NewDispatch({
                 </div>
               </div>
 
-              <form onSubmit={handleSubmit} className="p-5 space-y-6">
+              <form
+                onSubmit={handleSubmit}
+                onInvalidCapture={() => { if (ndNextChecking) return; setOpenSec({ order: true, details: true, platform: true, items: true, pricing: true, batch: true, remarks: true }); }}
+                className="nd-stagger p-4 sm:p-5 space-y-3"
+              >
 
                 {/* ── Section 1: Order Info ── */}
-                <div className="space-y-4">
-                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-2">
-                    <ShoppingCart size={12} />
-                    Order Info
-                  </p>
+                <AccordionSection
+                  icon={ShoppingCart}
+                  title="Order info"
+                  id="nd-sec-order"
+                  nextTitle={nextTitleOf("order")}
+                  onNext={() => goNext("order")}
+                  required={!form.platform}
+                  open={openSec.order}
+                  onToggle={() => toggleSec("order")}
+                  summary={[form.platform, itemType === "nonSerialized" ? "Non-serialized" : "Serialized"].filter(Boolean).join(" · ")}
+                >
 
                   {/* Platform */}
                   <div className="space-y-2">
-                    <label className="text-sm font-medium text-slate-700">Platform <span className="text-red-500">*</span></label>
-                    <div className="grid grid-cols-4 gap-2">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Platform <span className="text-red-500">*</span></label>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
                       {platforms.map((p) => (
                         <button
                           key={p.value}
                           type="button"
                           onClick={() => setForm((prev) => ({ ...prev, platform: p.value }))}
-                          className={`flex flex-col items-center gap-1.5 py-3 px-2 rounded-xl border-2 transition-all text-sm font-medium ${
+                          className={`group flex items-center gap-3 h-14 pl-2.5 pr-3 rounded-xl border text-left transition-all duration-200 active:scale-[0.98] ${
                             form.platform === p.value
-                              ? "border-indigo-400 bg-indigo-50 text-indigo-700 shadow-sm"
-                              : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50"
+                              ? "border-indigo-500 bg-indigo-50 text-indigo-700 shadow-md shadow-indigo-500/10 ring-1 ring-indigo-500/20"
+                              : "border-slate-200 bg-white text-slate-700 shadow-sm hover:border-indigo-300 hover:shadow-md hover:-translate-y-px"
                           }`}
                         >
-                          <span className="text-xl">{p.icon}</span>
-                          <span className="text-xs font-semibold">{p.value}</span>
+                          <span className="w-9 h-9 rounded-lg bg-white border border-slate-100 shadow-sm flex items-center justify-center text-lg leading-none flex-shrink-0 transition-transform duration-200 group-hover:scale-110">{p.icon}</span>
+                          <span className="text-sm font-semibold truncate">{p.value}</span>
                           {form.platform === p.value && (
-                            <CheckCircle size={12} className="text-indigo-500" />
+                            <span className="nd-pop ml-auto w-5 h-5 rounded-full bg-indigo-600 text-white flex items-center justify-center flex-shrink-0">
+                              <Check size={12} strokeWidth={3} />
+                            </span>
                           )}
                         </button>
                       ))}
@@ -1306,34 +1446,47 @@ export default function NewDispatch({
                       all, and isn't limited to GeM/Other by name anymore. */}
                   {activeTab !== "mixed" && getSelectedPlatformConfig()?.itemTypeMode === "both" && (
                     <div className="space-y-2">
-                      <label className="text-sm font-medium text-slate-700">Item Type</label>
-                      <div className="grid grid-cols-2 gap-2">
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Item type</label>
+                      <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={() => setItemType("serialized")}
-                          className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border-2 transition-all text-sm font-semibold ${
+                          onClick={() => { setItemType("serialized"); setBatchList([]); }}
+                          className={`inline-flex items-center gap-2.5 h-11 px-5 rounded-full border text-sm font-semibold transition-all duration-200 active:scale-[0.97] ${
                             itemType === "serialized"
-                              ? "border-indigo-400 bg-indigo-50 text-indigo-700 shadow-sm"
-                              : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50"
+                              ? "border-indigo-600 bg-indigo-600 text-white shadow-lg shadow-indigo-500/30"
+                              : "border-slate-200 bg-white text-slate-700 shadow-sm hover:border-indigo-300 hover:shadow-md hover:-translate-y-px"
                           }`}
                         >
-                          <ScanLine size={14} /> Serialized
+                          <ScanLine size={18} /> Serialized
                         </button>
                         <button
                           type="button"
-                          onClick={() => setItemType("nonSerialized")}
-                          className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl border-2 transition-all text-sm font-semibold ${
+                          onClick={() => { setItemType("nonSerialized"); setBatchList([]); }}
+                          className={`inline-flex items-center gap-2.5 h-11 px-5 rounded-full border text-sm font-semibold transition-all duration-200 active:scale-[0.97] ${
                             itemType === "nonSerialized"
-                              ? "border-amber-400 bg-amber-50 text-amber-700 shadow-sm"
-                              : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50"
+                              ? "border-amber-500 bg-amber-500 text-white shadow-lg shadow-amber-500/30"
+                              : "border-slate-200 bg-white text-slate-700 shadow-sm hover:border-amber-300 hover:shadow-md hover:-translate-y-px"
                           }`}
                         >
-                          <Box size={14} /> Non-Serialized
+                          <Box size={18} /> Non-Serialized
                         </button>
                       </div>
                     </div>
                   )}
 
+                </AccordionSection>
+
+                <AccordionSection
+                  icon={FileText}
+                  title="Order details"
+                  id="nd-sec-details"
+                  nextTitle={nextTitleOf("details")}
+                  onNext={() => goNext("details")}
+                  required={!form.orderId}
+                  open={openSec.details}
+                  onToggle={() => toggleSec("details")}
+                  summary={[form.orderId, showOrderStatus ? form.status : ""].filter(Boolean).join(" · ")}
+                >
                   {/* Order ID */}
                   <div className="space-y-1.5">
                     <label className="text-sm font-medium text-slate-700">Order ID <span className="text-red-500">*</span></label>
@@ -1445,15 +1598,21 @@ export default function NewDispatch({
                       </div>
                     </div>
                   )}
-                </div>
+                </AccordionSection>
 
                 {/* ── Section 2: Platform Details ── */}
                 {form.platform && (
-                  <div className="space-y-4">
-                    <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-2">
-                      <FileText size={12} />
-                      {form.platform} Details
-                    </p>
+                <>
+                  <AccordionSection
+                    icon={FileText}
+                    title={`${form.platform} details`}
+                  id="nd-sec-platform"
+                  nextTitle={nextTitleOf("platform")}
+                  onNext={() => goNext("platform")}
+                    open={openSec.platform}
+                    onToggle={() => toggleSec("platform")}
+                    summary={form.invoiceNo ? `Invoice ${form.invoiceNo}` : ""}
+                  >
 
                     {/* Amazon / Flipkart — Invoice */}
                   {isECommerce && (
@@ -1620,16 +1779,12 @@ export default function NewDispatch({
                           <label className="text-[10px] font-extrabold text-slate-500 uppercase tracking-widest flex items-center gap-1">
                             <Users size={10} className="text-slate-400" /> Select Client (auto-fill)
                           </label>
-                          <select
-                            className="w-full border border-slate-300/80 p-2.5 rounded-xl text-sm bg-white focus:ring-2 focus:ring-emerald-400/20 focus:border-emerald-400 outline-none transition-all"
-                            defaultValue=""
-                            onChange={(e) => { applyClient(e.target.value); e.target.value = ""; }}
-                          >
-                            <option value="" disabled>Choose a saved client...</option>
-                            {platformClients.map((c) => (
-                              <option key={c.guid} value={c.guid}>{c.name}</option>
-                            ))}
-                          </select>
+                          <SearchableSelect
+                            value={form.clientGuid || ""}
+                            onChange={(v) => { if (v) applyClient(v); else setForm((f) => ({ ...f, clientGuid: "" })); }}
+                            placeholder="Choose a saved client... (type to search)"
+                            options={platformClients.map((c) => ({ value: c.guid, label: c.name }))}
+                          />
                         </div>
                       )}
 
@@ -1804,6 +1959,10 @@ export default function NewDispatch({
                         </div>
                       </div>
 
+                      {form.installationRequired === "Yes" && (
+                        <InstallerSuggest address={form.gemAddress || form.address || form.shippingAddress} selectedName={form.technicianName}
+                          onPick={(i) => setForm((f) => ({ ...f, technicianName: i.name, technicianContact: i.phone || f.technicianContact }))} />
+                      )}
                       {/* Row: Warranty (full width) */}
                       <div className="space-y-1.5">
                         <label className="text-[10px] font-extrabold text-slate-500 uppercase tracking-widest flex items-center gap-1">
@@ -1897,16 +2056,12 @@ export default function NewDispatch({
                           <label className="text-[10px] font-extrabold text-slate-500 uppercase tracking-widest flex items-center gap-1">
                             <Users size={10} className="text-slate-400" /> Select Client (auto-fill)
                           </label>
-                          <select
-                            className="w-full border border-slate-300/80 p-2.5 rounded-xl text-sm bg-white focus:ring-2 focus:ring-violet-400/20 focus:border-violet-400 outline-none transition-all"
-                            defaultValue=""
-                            onChange={(e) => { applyClient(e.target.value); e.target.value = ""; }}
-                          >
-                            <option value="" disabled>Choose a saved client...</option>
-                            {platformClients.map((c) => (
-                              <option key={c.guid} value={c.guid}>{c.name}</option>
-                            ))}
-                          </select>
+                          <SearchableSelect
+                            value={form.clientGuid || ""}
+                            onChange={(v) => { if (v) applyClient(v); else setForm((f) => ({ ...f, clientGuid: "" })); }}
+                            placeholder="Choose a saved client... (type to search)"
+                            options={platformClients.map((c) => ({ value: c.guid, label: c.name }))}
+                          />
                         </div>
                       )}
 
@@ -2066,6 +2221,10 @@ export default function NewDispatch({
                         />
                       </div>
 
+                      {form.installationRequired === "Yes" && (
+                        <InstallerSuggest address={form.gemAddress || form.address || form.shippingAddress} selectedName={form.technicianName}
+                          onPick={(i) => setForm((f) => ({ ...f, technicianName: i.name, technicianContact: i.phone || f.technicianContact }))} />
+                      )}
                       {/* Row: Warranty (full width) */}
                       <div className="space-y-1.5">
                         <label className="text-[10px] font-extrabold text-slate-500 uppercase tracking-widest flex items-center gap-1">
@@ -2188,9 +2347,26 @@ export default function NewDispatch({
                     </div>
                   )}
 
+                  </AccordionSection>
+
+                </>
+              )}
+
+                {/* ═══ Items: non-serialized picker, mixed adder and the scanner / item list ═══ */}
+                <AccordionSection
+                  icon={Package}
+                  title="Items"
+                  id="nd-sec-items"
+                  nextTitle={nextTitleOf("items")}
+                  onNext={() => goNext("items")}
+                  required={isMixedLike || activeTab === "multiple" ? batchList.length === 0 : itemType === "nonSerialized" ? !nonSerializedItemVariantId : !form.serialId}
+                  open={openSec.items || !!error}
+                  onToggle={() => toggleSec("items")}
+                  summary={(activeTab === "multiple" || activeTab === "mixed") ? `${batchList.length} item${batchList.length === 1 ? "" : "s"}` : (form.modelName || "")}
+                >
                   {/* ═══ PRICING & QUANTITY SECTION ═══ */}
                   {itemType === "serialized" && (
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-6">
+                                    <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-6">
                     <div className="flex items-center gap-3 mb-6">
                       <div className="w-8 h-8 bg-emerald-600 rounded-lg flex items-center justify-center shadow-sm">
                         <IndianRupee size={16} className="text-white" />
@@ -2310,11 +2486,9 @@ export default function NewDispatch({
                     </div>
                   </div>
                   )}
-                </div>
-              )}
 
                 {/* ═══ Non-Serialized Item Section ═══ */}
-                {itemType === "nonSerialized" && (
+                {itemType === "nonSerialized" && activeTab !== "multiple" && (
                   <div className="space-y-3">
                     <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
                       <div className="p-1.5 bg-amber-100 rounded-lg">
@@ -2326,19 +2500,13 @@ export default function NewDispatch({
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="space-y-1.5">
                         <label className="text-sm font-medium text-slate-700">Item (Item Master) <span className="text-red-500">*</span></label>
-                        <select
-                          className="w-full border border-slate-200 p-3 rounded-xl text-sm bg-white focus:ring-2 focus:ring-amber-400/30 focus:border-amber-400 outline-none"
-                          value={nonSerializedItemVariantId}
-                          onChange={(e) => setNonSerializedItemVariantId(e.target.value)}
+                        <SearchableSelect
+                          value={String(nonSerializedItemVariantId ?? "")}
+                          onChange={(val) => setNonSerializedItemVariantId(val)}
                           disabled={loadingItemMaster}
-                        >
-                          <option value="">{loadingItemMaster ? "Loading items..." : "Select item"}</option>
-                          {itemMasterVariants.map((v) => (
-                            <option key={v.itemVariantId} value={v.itemVariantId}>
-                              {v.itemName} — {v.variantName} (Stock: {v.availablePCS ?? 0})
-                            </option>
-                          ))}
-                        </select>
+                          placeholder={loadingItemMaster ? "Loading items..." : "Search item..."}
+                          options={itemMasterOptions}
+                        />
                         {!loadingItemMaster && itemMasterVariants.length === 0 && (
                           <p className="text-xs text-amber-600">No items found in Item Master — add one under Item Master first.</p>
                         )}
@@ -2375,7 +2543,7 @@ export default function NewDispatch({
                 )}
 
                 {/* ═══ Mixed tab: add a Non-Serialized line into the shared batchList ═══ */}
-                {activeTab === "mixed" && getSelectedPlatformConfig()?.itemTypeMode !== "serialized" && (
+                {isMixedLike && getSelectedPlatformConfig()?.itemTypeMode !== "serialized" && (
                   <div className="space-y-3 bg-amber-50/40 border border-amber-200/70 rounded-2xl p-4">
                     <div className="flex items-center gap-2 pb-2 border-b border-amber-100">
                       <div className="p-1.5 bg-amber-100 rounded-lg">
@@ -2388,19 +2556,14 @@ export default function NewDispatch({
                     <div className="grid grid-cols-1 md:grid-cols-[1fr_140px_auto] gap-3 items-end">
                       <div className="space-y-1.5">
                         <label className="text-sm font-medium text-slate-700">Item (Item Master)</label>
-                        <select
-                          className="w-full border border-slate-200 p-3 rounded-xl text-sm bg-white focus:ring-2 focus:ring-amber-400/30 focus:border-amber-400 outline-none"
-                          value={mixedNsItemVariantId}
-                          onChange={(e) => setMixedNsItemVariantId(e.target.value)}
+                        <SearchableSelect
+                          value={String(mixedNsItemVariantId ?? "")}
+                          onChange={(val) => setMixedNsItemVariantId(val)}
                           disabled={loadingItemMaster}
-                        >
-                          <option value="">{loadingItemMaster ? "Loading items..." : "Select item"}</option>
-                          {itemMasterVariants.map((v) => (
-                            <option key={v.itemVariantId} value={v.itemVariantId}>
-                              {v.itemName} — {v.variantName} (Stock: {v.availablePCS ?? 0})
-                            </option>
-                          ))}
-                        </select>
+                          placeholder={loadingItemMaster ? "Loading items..." : "Search item..."}
+                          options={itemMasterOptions}
+                        />
+                        {mixedNsOutOfStock && <p className="text-xs font-bold text-red-600">Out of stock: 0 available, this item cannot be added.</p>}
                       </div>
                       <div className="space-y-1.5">
                         <label className="text-sm font-medium text-slate-700">Qty</label>
@@ -2415,7 +2578,7 @@ export default function NewDispatch({
                       <button
                         type="button"
                         onClick={addMixedNonSerializedItem}
-                        disabled={!mixedNsItemVariantId || !mixedNsQty || Number(mixedNsQty) <= 0}
+                        disabled={!mixedNsItemVariantId || !mixedNsQty || Number(mixedNsQty) <= 0 || mixedNsOutOfStock}
                         className="flex items-center justify-center gap-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-bold py-3 px-4 rounded-xl transition-colors"
                       >
                         <Plus size={16} /> Add
@@ -2428,7 +2591,11 @@ export default function NewDispatch({
                 )}
 
                 {/* ═══ Section 2: Scan Inventory ═══ */}
-                <div className={`relative space-y-3 ${itemType === "nonSerialized" ? "opacity-50 pointer-events-none select-none" : ""}`}>
+                <div className="relative space-y-3">
+                  {/* Scanning is for serialized items. For a non-serialized order it is greyed out (Single) or left out
+                      (Bulk / Mixed, where the Add box above does the job); the messages and the item list below always stay clear. */}
+                  {itemType !== "nonSerialized" && (
+                  <div className={`relative space-y-3 ${itemType === "nonSerialized" ? "opacity-50 pointer-events-none select-none" : ""}`}>
                   {itemType === "nonSerialized" && (
                     <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/40 rounded-2xl">
                       <span className="flex items-center gap-1.5 bg-slate-800 text-white text-xs font-bold px-3 py-1.5 rounded-full shadow-lg">
@@ -2507,10 +2674,12 @@ export default function NewDispatch({
                       )}
                     </div>
                   </div>
+                  </div>
+                  )}
 
                   {/* Messages */}
                   {error && (
-                    <div className="bg-gradient-to-r from-red-50 to-rose-50 border border-red-200/80 text-red-700 p-4 rounded-2xl flex items-start gap-3 shadow-sm animate-in slide-in-from-top-2">
+                    <div key={error} className="nd-shake bg-gradient-to-r from-red-50 to-rose-50 border border-red-200/80 text-red-700 p-4 rounded-2xl flex items-start gap-3 shadow-sm animate-in slide-in-from-top-2">
                       <div className="p-1 bg-red-100 rounded-lg flex-shrink-0 mt-0.5">
                         <AlertCircle size={16} className="text-red-600" />
                       </div>
@@ -2525,7 +2694,7 @@ export default function NewDispatch({
                   )}
 
                   {successMsg && (
-                    <div className="bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200/80 text-emerald-700 p-4 rounded-2xl flex items-center gap-3 shadow-sm animate-in slide-in-from-top-2">
+                    <div className="nd-drop bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200/80 text-emerald-700 p-4 rounded-2xl flex items-center gap-3 shadow-sm animate-in slide-in-from-top-2">
                       <div className="p-1 bg-emerald-100 rounded-lg flex-shrink-0">
                         <CheckCircle size={16} className="text-emerald-600" />
                       </div>
@@ -2632,7 +2801,7 @@ export default function NewDispatch({
                       <div className="flex items-center justify-between">
                         <span className="text-[10px] font-extrabold text-slate-500 uppercase tracking-widest flex items-center gap-2 flex-wrap">
                           Scanned Items
-                          {activeTab === "mixed" && (
+                          {isMixedLike && (
                             <>
                               <span className="normal-case tracking-normal font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full">
                                 {batchList.filter((b) => !b.nonSerialized).length} serialized
@@ -2651,10 +2820,10 @@ export default function NewDispatch({
                           <Trash2 size={10} /> Clear All
                         </button>
                       </div>
-                      <div className={`border border-slate-200/80 rounded-2xl bg-slate-50/50 shadow-inner ${activeTab === "mixed" ? "" : "max-h-60 overflow-y-auto"}`}>
+                      <div className={`border border-slate-200/80 rounded-2xl bg-slate-50/50 shadow-inner ${isMixedLike ? "" : "max-h-60 overflow-y-auto"}`}>
                         <div className="divide-y divide-slate-200/60">
                           {batchList.map((item, index) => (
-                            <div key={item.nonSerialized ? `ns-${index}` : item.serialId} className="p-3 hover:bg-white transition-colors">
+                            <div key={item.nonSerialized ? `ns-${index}` : item.serialId} className="nd-row p-3 hover:bg-white transition-colors">
                               <div className="flex items-center justify-between">
                                 <div className="flex items-center gap-3">
                                   <span className="w-7 h-7 flex items-center justify-center bg-indigo-100 text-indigo-700 text-[10px] font-extrabold rounded-lg">
@@ -2730,9 +2899,20 @@ export default function NewDispatch({
                     </div>
                   )}
                 </div>
+                </AccordionSection>
 
                 {/* ═══ Section 3: Batch Pricing ═══ */}
-                {((itemType === "serialized" && activeTab === "multiple") || activeTab === "mixed") && batchList.length > 0 && (
+                {(activeTab === "multiple" || activeTab === "mixed") && batchList.length > 0 && (
+                  <AccordionSection
+                    icon={Calculator}
+                    title="Batch pricing"
+                  id="nd-sec-batch"
+                  nextTitle={nextTitleOf("batch")}
+                  onNext={() => goNext("batch")}
+                    open={openSec.batch}
+                    onToggle={() => toggleSec("batch")}
+                    summary={`₹${batchTotalValue.toLocaleString("en-IN")}`}
+                  >
                   <div className="space-y-3">
                     <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
                       <div className="p-1.5 bg-amber-100 rounded-lg">
@@ -2745,6 +2925,7 @@ export default function NewDispatch({
                       <table className="w-full">
                         <thead className="bg-slate-50 border-b border-slate-200/80">
                           <tr className="text-[10px] text-slate-500 uppercase font-extrabold tracking-widest">
+                            <th className="px-6 py-4 text-left w-12">#</th>
                             <th className="px-6 py-4 text-left">Model</th>
                             <th className="px-4 py-4 text-center w-20">Qty</th>
                             <th className="px-4 py-4 text-left">Unit Price <span className="text-red-500">*</span></th>
@@ -2752,13 +2933,14 @@ export default function NewDispatch({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100/80">
-                          {batchSummary.map((group) => {
+                          {batchSummary.map((group, rowIdx) => {
                             const price = modelPrices[group.modelGuid] || "";
                             const rowTotal = Number(price) * group.count + Number(group.totalCarePackUpgrade || 0);
                             const avgLanding = group.count > 0 ? group.totalLanding / group.count : 0;
                             const rowProfit = price !== "" && avgLanding > 0 ? (Number(price) - avgLanding) * group.count : null;
                             return (
                               <tr key={group.modelGuid} className="hover:bg-slate-50/50 transition-colors duration-150">
+                                <td className="px-4 py-4 text-xs font-bold text-slate-400 tabular-nums">{rowIdx + 1}</td>
                                 <td className="px-6 py-4">
                                   <p className="font-extrabold text-slate-800 text-sm">{group.modelName}</p>
                                   <div className="flex items-center gap-2 mt-1.5 flex-wrap">
@@ -2851,9 +3033,11 @@ export default function NewDispatch({
                       </table>
                     </div>
                   </div>
+                  </AccordionSection>
                 )}
 
                 {/* ═══ Remarks ═══ */}
+                <AccordionSection icon={FileText} title="Remarks" open={openSec.remarks} onToggle={() => toggleSec("remarks")} summary={form.remarks ? form.remarks.slice(0, 40) : "optional"}>
                 <div>
                   <label className="text-xs font-bold text-slate-500 uppercase mb-1.5 flex items-center gap-1.5">
                     Remarks (optional)
@@ -2866,32 +3050,33 @@ export default function NewDispatch({
                     className="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500 outline-none resize-none"
                   />
                 </div>
+                </AccordionSection>
 
                 {/* ═══ Submit Button ═══ */}
-                <div className="pt-6 border-t border-slate-100">
+                <div className="sticky bottom-0 z-20 -mx-4 sm:-mx-5 -mb-4 sm:-mb-5 px-4 sm:px-5 py-3 bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-8px_16px_-10px_rgba(15,23,42,0.18)]">
                   <button
                     type="submit"
                     disabled={
                       isSubmitting ||
                       !canManage ||
-                      (activeTab === "mixed"
+                      (isMixedLike
                         ? batchList.length === 0
                         : itemType === "nonSerialized"
                         ? (!nonSerializedItemVariantId || !nonSerializedQty || Number(nonSerializedQty) <= 0 || !form.sellingPrice)
                         : (activeTab === "single" && !form.serialId) ||
                           (activeTab === "multiple" && batchList.length === 0))
                     }
-                    className={`w-full py-4.5 rounded-2xl text-base font-extrabold flex items-center justify-center gap-3 transition-all duration-300 ${
+                    className={`w-full py-3.5 rounded-2xl text-base font-extrabold flex items-center justify-center gap-3 transition-all duration-300 ${
                       isSubmitting ||
                       !canManage ||
-                      (activeTab === "mixed"
+                      (isMixedLike
                         ? batchList.length === 0
                         : itemType === "nonSerialized"
                         ? (!nonSerializedItemVariantId || !nonSerializedQty || Number(nonSerializedQty) <= 0 || !form.sellingPrice)
                         : (activeTab === "single" && !form.serialId) ||
                           (activeTab === "multiple" && batchList.length === 0))
                         ? "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
-                        : "bg-gradient-to-r from-indigo-600 via-indigo-600 to-purple-600 text-white hover:from-indigo-700 hover:via-indigo-700 hover:to-purple-700 shadow-xl shadow-indigo-500/25 hover:shadow-2xl hover:shadow-indigo-500/35 hover:-translate-y-0.5 active:translate-y-0 active:shadow-lg"
+                        : "bg-gradient-to-r from-indigo-600 via-indigo-600 to-purple-600 text-white hover:-translate-y-0.5 active:translate-y-0 hover:from-indigo-700 hover:via-indigo-700 hover:to-purple-700 shadow-xl shadow-indigo-500/25 hover:shadow-2xl hover:shadow-indigo-500/35 hover:-translate-y-0.5 active:translate-y-0 active:shadow-lg"
                     }`}
                   >
                     {isSubmitting ? (
@@ -2903,8 +3088,8 @@ export default function NewDispatch({
                       <>
                         <Sparkles size={20} className="animate-pulse" />
                         <span>
-                          {activeTab === "mixed"
-                            ? `Confirm Mixed Order • ₹${batchTotalValue.toLocaleString("en-IN")}`
+                          {isMixedLike
+                            ? `Confirm ${activeTab === "mixed" ? "Mixed" : "Bulk"} Order • ₹${batchTotalValue.toLocaleString("en-IN")}`
                             : itemType === "nonSerialized"
                             ? `Confirm Order ${form.sellingPrice ? `• ₹${(Number(form.sellingPrice) * Number(nonSerializedQty || 1)).toLocaleString("en-IN")}` : ""}`
                             : activeTab === "single"
@@ -2919,15 +3104,9 @@ export default function NewDispatch({
             </div>
           </div>
 
-          {/* ═══ RIGHT STATIC PANEL ═══ */}
-          <div className={`relative ${itemType === "nonSerialized" ? "opacity-50 pointer-events-none select-none" : ""}`}>
-            {itemType === "nonSerialized" && (
-              <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/40 rounded-2xl">
-                <span className="flex items-center gap-1.5 bg-slate-800 text-white text-xs font-bold px-3 py-1.5 rounded-full shadow-lg">
-                  <Box size={12} /> Not used for Non-Serialized items
-                </span>
-              </div>
-            )}
+          {/* ═══ RIGHT STATIC PANEL — serial selection, only for serialized items ═══ */}
+          {itemType === "serialized" && (
+          <div className="relative">
             <SidePanel
               {...{
                 activeTab, batchList, companyOptions, filteredModelsByCompany,
@@ -2937,6 +3116,7 @@ export default function NewDispatch({
               }}
             />
           </div>
+          )}
         </div>
       </div>
     </div>

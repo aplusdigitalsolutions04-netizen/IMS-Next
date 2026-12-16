@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireAuth, ApiError } from "@/lib/auth";
+import { ensureLongUsername } from "@/lib/newUserWelcome";
 import { sanitizeUser, safeStr, logUserActivity } from "@/lib/helpers";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 
@@ -44,10 +45,24 @@ export const PUT = withErrorHandling(async (request) => {
     changes.push({ field: "notificationsEnabled", oldValue: cur.notificationsEnabled, newValue: nNotif });
   }
 
+  await ensureLongUsername();
+  // an account whose username is its email keeps following it
+  let nextUsername = cur.username;
+  if (updates.email !== undefined && updates.email) {
+    const [mailTaken] = await mysqlPool.query("SELECT userid FROM users WHERE LOWER(email)=LOWER(?) AND userid<>? LIMIT 1", [updates.email, user.id]);
+    if (mailTaken.length > 0) throw new ApiError(400, "Another account already uses this email.");
+    if (cur.email && String(cur.username).toLowerCase() === String(cur.email).toLowerCase()) {
+      nextUsername = String(updates.email).trim().toLowerCase();
+      const [nameTaken] = await mysqlPool.query("SELECT userid FROM users WHERE username=? AND userid<>? LIMIT 1", [nextUsername, user.id]);
+      if (nameTaken.length > 0) throw new ApiError(400, "That email is already used as a username.");
+      if (nextUsername !== cur.username) changes.push({ field: "username", oldValue: cur.username, newValue: nextUsername });
+    }
+  }
+
   if (changes.length > 0) {
     await mysqlPool.query(
-      "UPDATE users SET fullName=?, email=?, phone=?, notificationsEnabled=? WHERE userid=?",
-      [updates.fullName ?? cur.fullName, updates.email ?? cur.email, updates.phone ?? cur.phone, updates.notificationsEnabled ?? cur.notificationsEnabled, user.id]
+      "UPDATE users SET username=?, fullName=?, email=?, phone=?, notificationsEnabled=? WHERE userid=?",
+      [nextUsername, updates.fullName ?? cur.fullName, updates.email ?? cur.email, updates.phone ?? cur.phone, updates.notificationsEnabled ?? cur.notificationsEnabled, user.id]
     );
     await logUserActivity(mysqlPool, user, "Profile Update", changes, request.headers.get("x-forwarded-for") || null);
   }

@@ -2,9 +2,12 @@ import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requirePermission, authorizeMasterWrite, resolveRole, isSuperUser, ApiError } from "@/lib/auth";
 import { sanitizeUser, safeStr, hashPassword } from "@/lib/helpers";
+import { logAudit } from "@/lib/auditTrail";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { ensureUsersRoleColumnIsVarchar } from "@/lib/usersMigration";
 import { ensureUserAccessColumns, saveAccessOverrides } from "@/lib/userAccess";
+import { ensureSignupNoteColumn } from "@/lib/newUserWelcome";
+import { ensureUserTypeColumn, normalizeUserType, isVisitor } from "@/lib/userType";
 
 // Mounted behind `requirePermission("users", ...)` in Backend4/index.js.
 export const GET = withErrorHandling(async (request) => {
@@ -12,6 +15,8 @@ export const GET = withErrorHandling(async (request) => {
   requirePermission(user, "users", "User management access required.");
   await ensureUsersRoleColumnIsVarchar();
   await ensureUserAccessColumns();
+  await ensureSignupNoteColumn();
+  await ensureUserTypeColumn();
 
   // Self-heals rows corrupted by the ENUM this column used to be (see
   // lib/usersMigration.js): a user assigned to a custom role whose name
@@ -43,7 +48,7 @@ export const GET = withErrorHandling(async (request) => {
             allow_edit_models, allow_edit_serials, allow_edit_godown, allow_create_order,
             allow_edit_order_processing, allow_edit_billing, allow_edit_dispatch, allow_edit_installations,
             allow_edit_damaged, allow_edit_returns, allow_edit_fbf_fba, allow_edit_warranty, allow_edit_inventory,
-            extraPermissions, blockedPermissions, extraEditPermissions, blockedEditPermissions
+            extraPermissions, blockedPermissions, extraEditPermissions, blockedEditPermissions, signupNote, userType
      FROM users ORDER BY createdAt DESC, userid DESC LIMIT ? OFFSET ?`,
     [limit, offset]
   );
@@ -60,7 +65,7 @@ export const GET = withErrorHandling(async (request) => {
   });
 
   return NextResponse.json({
-    data: rows.map((r) => ({ ...sanitizeUser(r), companyIds: companyIdsByUser[r.userid] || [] })),
+    data: rows.map((r) => ({ ...sanitizeUser(r), signupNote: r.signupNote || "", userType: isVisitor(r) ? "visitor" : "employee", companyIds: companyIdsByUser[r.userid] || [] })),
     total,
     page,
     limit,
@@ -73,7 +78,7 @@ export const POST = withErrorHandling(async (request) => {
   await ensureUsersRoleColumnIsVarchar();
 
   const {
-    username, password, roleId, fullName, email, phone,
+    username, password, roleId, fullName, email, phone, userType,
     companyIds, allCompaniesAccess, accessOverrides,
   } = await parseJsonBody(request);
 
@@ -89,15 +94,19 @@ export const POST = withErrorHandling(async (request) => {
 
   const { role, roleId: resolvedRoleId } = await resolveRole(roleId);
   if (!role) throw new ApiError(400, "Selected role could not be found.");
+  if (isSuperUser(role) && !isSuperUser(user.role)) throw new ApiError(403, "Only an Admin can give the Admin role.");
+  await ensureUserTypeColumn();
+  const type = isVisitor({ userType, role }) ? "visitor" : "employee";
+  if (type === "visitor" && isSuperUser(role)) throw new ApiError(400, "A visitor cannot be an Admin.");
 
   const hashed = await hashPassword(password);
 
   await mysqlPool.query(
     `INSERT INTO users (userid, username, password, role, roleId, fullName, email, phone, permissions,
-       allCompaniesAccess, createdAt, updatedAt)
-     VALUES (UUID(),?,?,?,?,?,?,?,'[]',?,NOW(),NOW())`,
+       allCompaniesAccess, userType, createdAt, updatedAt)
+     VALUES (UUID(),?,?,?,?,?,?,?,'[]',?,?,NOW(),NOW())`,
     [safeUsername, hashed, role, resolvedRoleId, safeStr(fullName), safeStr(email), safeStr(phone),
-      allCompaniesAccess ? 1 : 0]
+      allCompaniesAccess ? 1 : 0, type]
   );
 
   const [newUser] = await mysqlPool.query("SELECT * FROM users WHERE username=?", [safeUsername]);
@@ -111,5 +120,10 @@ export const POST = withErrorHandling(async (request) => {
   }
 
   const [created] = await mysqlPool.query("SELECT * FROM users WHERE userid=?", [newUser[0].userid]);
+  await logAudit(request, user, {
+    action: isSuperUser(role) ? "User created as ADMIN" : "User created", entityType: "user", entityId: newUser[0].userid, entityName: safeUsername,
+    summary: `User "${safeUsername}" was created with role ${role}`,
+    changes: [{ field: "role", oldValue: "", newValue: role }, { field: "companies", oldValue: "", newValue: allCompaniesAccess ? "all companies" : (companyIds || []).length + " company(ies)" }],
+  });
   return NextResponse.json({ message: "User created successfully.", user: sanitizeUser(created[0]) }, { status: 201 });
 });

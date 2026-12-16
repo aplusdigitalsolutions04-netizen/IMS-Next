@@ -443,87 +443,104 @@ export default function FbfModals({
       )}
 
       {activeModal === modalTypes.SELL && (
-        <Modal title={`Sell Out From ${activeTab}`} onClose={closeModal} size="sm">
-          <form onSubmit={handleSellStock} className="space-y-4">
-            <div className="rounded-lg bg-slate-50 p-3">
-              <div className="text-xs font-bold uppercase text-slate-400">Model / Item</div>
-              <div className="mt-1 font-semibold text-slate-800">{sellData.modelName}</div>
+        <Modal title={`Sell Out From ${activeTab}`} onClose={closeModal} size="wide" bare>
+          <form onSubmit={handleSellStock} className="bg-white">
+            <div className="flex items-center gap-3 bg-gradient-to-r from-rose-600 via-rose-500 to-orange-500 px-6 py-5 text-white">
+              <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/20"><ArrowDownRight size={22} /></span>
+              <div>
+                <div className="text-lg font-bold leading-tight">{`Sell Out From ${activeTab}`}</div>
+                <div className="text-xs text-white/80">Record units sold from this {activeTab} stock</div>
+              </div>
             </div>
 
-            <label className="block">
-              <span className="text-sm font-semibold text-slate-700">Quantity</span>
-              <input
-                type="number"
-                min="1"
-                value={sellData.quantity}
-                onChange={(event) => setSellData((prev) => ({ ...prev, quantity: event.target.value }))}
-                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
-              />
-            </label>
+            <div className="space-y-5 px-6 py-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Model / Item</div>
+                  <div className="mt-1 truncate text-base font-semibold text-slate-800">{sellData.modelName}</div>
+                </div>
+                {sellData.availableQty !== undefined && (
+                  <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700 ring-1 ring-emerald-200">
+                    {`${activeTab} stock: ${sellData.availableQty}`}
+                  </span>
+                )}
+              </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-4 sm:grid-cols-3">
+                <label className="block">
+                  <span className="mb-1 block text-sm font-semibold text-slate-700">Quantity</span>
+                  <div className="flex items-stretch overflow-hidden rounded-xl border border-slate-200 focus-within:border-rose-400 focus-within:ring-4 focus-within:ring-rose-100">
+                    <button type="button" onClick={() => setSellData((prev) => ({ ...prev, quantity: Math.max(1, Number(prev.quantity || 1) - 1) }))} className="px-3 text-lg font-bold text-slate-500 hover:bg-slate-50">-</button>
+                    <input
+                      type="number"
+                      min="1"
+                      value={sellData.quantity}
+                      onChange={(event) => setSellData((prev) => ({ ...prev, quantity: event.target.value }))}
+                      className="w-full min-w-0 border-x border-slate-200 px-2 py-2.5 text-center text-sm font-semibold outline-none"
+                    />
+                    <button type="button" onClick={() => setSellData((prev) => ({ ...prev, quantity: Number(prev.quantity || 0) + 1 }))} className="px-3 text-lg font-bold text-slate-500 hover:bg-slate-50">+</button>
+                  </div>
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-sm font-semibold text-slate-700">Amount</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={sellData.amount}
+                    onChange={(event) => setSellData((prev) => ({ ...prev, amount: event.target.value }))}
+                    placeholder="Sell amount"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none transition focus:border-rose-400 focus:ring-4 focus:ring-rose-100"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-sm font-semibold text-slate-700">Date</span>
+                  <input
+                    type="date"
+                    value={sellData.transactionDate}
+                    onChange={(event) => setSellData((prev) => ({ ...prev, transactionDate: event.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none transition focus:border-rose-400 focus:ring-4 focus:ring-rose-100"
+                  />
+                </label>
+              </div>
+
               <label className="block">
-                <span className="text-sm font-semibold text-slate-700">Amount</span>
+                <span className="mb-1 block text-sm font-semibold text-slate-700">Order ID / Reference <span className="font-normal text-slate-400">(optional)</span></span>
                 <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={sellData.amount}
-                  onChange={(event) => setSellData((prev) => ({ ...prev, amount: event.target.value }))}
-                  placeholder="Sell amount"
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                  value={sellData.referenceId}
+                  onChange={(event) => setSellData((prev) => ({ ...prev, referenceId: event.target.value }))}
+                  placeholder="Order ID, marketplace ref, or note"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none transition focus:border-rose-400 focus:ring-4 focus:ring-rose-100"
                 />
               </label>
 
-              <label className="block">
-                <span className="text-sm font-semibold text-slate-700">Date</span>
-                <input
-                  type="date"
-                  value={sellData.transactionDate}
-                  onChange={(event) => setSellData((prev) => ({ ...prev, transactionDate: event.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
-                />
-              </label>
+              {sellData.itemKind === 'serialized' && (
+                <label className="block">
+                  <span className="mb-1 block text-sm font-semibold text-slate-700">
+                    Serial Number(s) <span className="font-normal text-slate-400">(optional — leave blank to auto-pick oldest)</span>
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={sellData.serialNumbersInput}
+                    onChange={(event) => setSellData((prev) => ({ ...prev, serialNumbersInput: event.target.value }))}
+                    placeholder="Comma or newline separated, e.g. SN001, SN002"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none transition focus:border-rose-400 focus:ring-4 focus:ring-rose-100"
+                  />
+                  <span className="mt-1 block text-xs text-slate-400">Count must match Quantity above if provided.</span>
+                </label>
+              )}
+
+              <div className="rounded-xl bg-amber-50 px-4 py-3 text-xs text-amber-800 ring-1 ring-amber-200">
+                Units sold are deducted from {activeTab} stock and recorded in the sell-out history.
+              </div>
             </div>
 
-            <label className="block">
-              <span className="text-sm font-semibold text-slate-700">Order ID / Reference <span className="font-normal text-slate-400">(optional)</span></span>
-              <input
-                value={sellData.referenceId}
-                onChange={(event) => setSellData((prev) => ({ ...prev, referenceId: event.target.value }))}
-                placeholder="Order ID, marketplace ref, or note"
-                className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
-              />
-            </label>
-
-            {sellData.itemKind === 'serialized' && (
-              <label className="block">
-                <span className="text-sm font-semibold text-slate-700">
-                  Serial Number(s) <span className="font-normal text-slate-400">(optional — leave blank to auto-pick oldest)</span>
-                </span>
-                <textarea
-                  rows={2}
-                  value={sellData.serialNumbersInput}
-                  onChange={(event) => setSellData((prev) => ({ ...prev, serialNumbersInput: event.target.value }))}
-                  placeholder="Comma or newline separated, e.g. SN001, SN002"
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
-                />
-                <span className="mt-1 block text-xs text-slate-400">Count must match Quantity above if provided.</span>
-              </label>
-            )}
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={closeModal}
-                className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
+            <div className="flex justify-end gap-2 border-t border-slate-100 bg-slate-50 px-6 py-4">
+              <button type="button" onClick={closeModal} className="rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50">Cancel</button>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-rose-600 to-orange-500 px-6 py-2.5 text-sm font-bold text-white shadow-sm hover:opacity-90 disabled:opacity-60"
               >
                 {saving ? <Loader2 className="animate-spin" size={17} /> : <ArrowDownRight size={17} />}
                 Sell Out

@@ -1,8 +1,10 @@
 "use client";
 import React, { useEffect, useMemo, useState } from "react";
-import { Send, Loader2, CheckCircle2, Clock, Bell, Search } from "lucide-react";
+import { Send, Loader2, CheckCircle2, Clock, Bell, Search, MailOpen, ArrowLeft, Building2 } from "lucide-react";
 import Swal from "sweetalert2";
 import api from "@/lib/client/apiClient";
+import SentMailBody from "@/components/common/SentMailBody";
+import { getStoredUser } from "@/lib/client/auth";
 
 function daysSince(dateStr) {
   const diff = Date.now() - new Date(dateStr).getTime();
@@ -23,11 +25,13 @@ export default function SentEmails() {
   const [remindingGuid, setRemindingGuid] = useState(null);
   const [query, setQuery] = useState("");
   const [expandedGuid, setExpandedGuid] = useState(null);
+  const isAdmin = getStoredUser()?.role?.toLowerCase() === "admin";
+  const [allCompanies, setAllCompanies] = useState(false);
 
   const load = async () => {
     setLoading(true);
     try {
-      const [logRes, purpRes] = await Promise.all([api.get("/email-sent-log"), api.get("/email-purposes")]);
+      const [logRes, purpRes] = await Promise.all([api.get("/email-sent-log", { params: allCompanies ? { all: 1 } : {} }), api.get("/email-purposes")]);
       setEmails(logRes.data?.data || []);
       setPurposes(purpRes.data?.data || []);
     } catch (err) {
@@ -39,7 +43,8 @@ export default function SentEmails() {
 
   useEffect(() => {
     load();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allCompanies]);
 
   const purposeLabel = (key) => purposes.find((p) => p.purposeKey === key)?.label || key;
 
@@ -64,18 +69,53 @@ export default function SentEmails() {
   }, [emails, query, purposes]);
 
   const handleRemind = async (email) => {
-    const confirm = await Swal.fire({
-      title: "Send reminder?",
-      html: `Resend "<b>${email.subject || "(no subject)"}</b>" to <b>${email.toAddress}</b> right now?`,
-      icon: "question",
+    // The wording comes from the "Reminder" email templates (Settings > Email Templates), so only the template is chosen here.
+    let templates = [];
+    try {
+      templates = (await api.get(`/email-sent-log/${email.guid}/reminder-templates`)).data?.data || [];
+    } catch (err) {
+      Swal.fire("Error", err?.response?.data?.message || "Could not load reminder templates", "error");
+      return;
+    }
+    if (!templates.length) {
+      Swal.fire("No reminder template", "Create a template with the purpose \"Reminder\" in Settings > Email Templates first.", "info");
+      return;
+    }
+    const next = Math.min(email.remindersSent || 0, templates.length - 1);
+    const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const people = (v) => String(v || "").split(/[,;]/).map((x) => x.trim()).filter(Boolean);
+    const toList = people(email.toAddress);
+    const ccList = people(email.ccAddress).filter((c) => !toList.some((t) => t.toLowerCase() === c.toLowerCase()));
+    const chips = (list, cls) => list.map((a) => `<span style="display:inline-block;margin:2px 4px 2px 0;padding:2px 10px;border-radius:999px;font-size:12px;${cls}">${esc(a)}</span>`).join("");
+    const picked = await Swal.fire({
+      title: "Send reminder",
+      width: 560,
+      html: `
+        <div style="text-align:left;font-size:13px;color:#334155">
+          <div style="margin-bottom:6px"><b>To</b> <span style="color:#94a3b8">(${toList.length})</span><br/>${chips(toList, "background:#eef2ff;color:#4338ca")}</div>
+          ${ccList.length ? `<div style="margin-bottom:6px"><b>Cc</b> <span style="color:#94a3b8">(${ccList.length})</span><br/>${chips(ccList, "background:#f1f5f9;color:#475569")}</div>` : ""}
+          <div style="font-size:12px;color:#64748b;margin:8px 0 12px">The reminder goes to everyone above. It sends the template you choose (with your name), not the earlier mail's content.</div>
+          <div style="font-weight:700;margin-bottom:6px">Reminder template</div>
+          <div id="rem-list" style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto">
+            ${templates.map((t, n) => `
+              <label style="display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid #e2e8f0;border-radius:10px;cursor:pointer">
+                <input type="radio" name="rem-tpl" value="${esc(t.guid)}" ${n === next ? "checked" : ""} style="width:16px;height:16px;accent-color:#6366f1" />
+                <span style="flex:1;font-weight:600">${esc(t.templateName)}</span>
+                ${t.emailSubject ? `<span style="font-size:11px;color:#94a3b8;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.emailSubject)}</span>` : ""}
+              </label>`).join("")}
+          </div>
+        </div>`,
       showCancelButton: true,
       confirmButtonText: "Send Now",
+      focusConfirm: false,
+      preConfirm: () => document.querySelector('input[name="rem-tpl"]:checked')?.value || Swal.showValidationMessage("Choose a reminder template"),
     });
-    if (!confirm.isConfirmed) return;
+    if (!picked.isConfirmed || !picked.value) return;
+    const templateGuid = picked.value;
 
     setRemindingGuid(email.guid);
     try {
-      await api.post(`/email-sent-log/${email.guid}/remind`);
+      await api.post(`/email-sent-log/${email.guid}/remind`, { templateGuid });
       Swal.fire({ toast: true, position: "top-end", icon: "success", title: "Reminder sent", timer: 1800, showConfirmButton: false });
       await load();
     } catch (err) {
@@ -85,97 +125,154 @@ export default function SentEmails() {
     }
   };
 
+  const selectedEmail = filteredEmails.find((e) => e.guid === expandedGuid) || null;
+  const initial = (s) => (String(s || "?").trim()[0] || "?").toUpperCase();
+
   return (
-    <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-6">
-      <div className="flex items-center justify-between gap-4 mb-4 flex-wrap">
-        <div>
-          <h2 className="text-xl font-black text-slate-800 flex items-center gap-2.5">
-            <Send className="text-indigo-600" size={24} /> Sent Emails
-          </h2>
-          <p className="text-sm text-slate-400 mt-1 max-w-2xl">
-            Every email sent by the app. Nothing resends automatically — pick any email below and click &quot;Send Reminder&quot; whenever you decide it needs one.
-            Reply status only updates for purposes with an IMAP-enabled Email Account (see Email Inbox).
-          </p>
+    <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+      <style>{`@keyframes mailRise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}@keyframes mailFade{from{opacity:0}to{opacity:1}}.mail-rise{animation:mailRise .35s ease both}.mail-fade{animation:mailFade .3s ease both}`}</style>
+
+      <div className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-slate-200">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="grid h-10 w-10 place-items-center rounded-xl bg-indigo-600 text-white shrink-0"><Send size={18} /></span>
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold text-slate-900 leading-tight">Sent emails</h2>
+            <p className="text-xs text-slate-500 truncate">{allCompanies ? "Every company" : "Current company"} · {emails.length} mail{emails.length === 1 ? "" : "s"}</p>
+          </div>
+        </div>
+        <div className="flex-1" />
+        {isAdmin && (
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer">
+            <input type="checkbox" checked={allCompanies} onChange={(e) => setAllCompanies(e.target.checked)} className="accent-indigo-600" />
+            All companies
+          </label>
+        )}
+        <div className="relative w-full sm:w-72">
+          <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search mail"
+            className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 transition-all"
+          />
         </div>
       </div>
 
-      <div className="relative mb-4">
-        <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search mail"
-          className="w-full max-w-md pl-11 pr-4 py-2.5 rounded-full border border-slate-200 bg-slate-50 text-sm outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400 transition-all"
-        />
+      <div className="px-5 py-2 bg-slate-50 border-b border-slate-200 text-[11px] text-slate-500">
+        Nothing resends automatically. Open a mail and press Send reminder when you decide it needs one. Reply status updates only for purposes with an IMAP-enabled Email Account.
       </div>
 
-      {loading ? (
-        <div className="flex justify-center py-12">
-          <Loader2 className="animate-spin text-indigo-600" size={26} />
-        </div>
-      ) : filteredEmails.length === 0 ? (
-        <div className="text-center py-12 text-slate-400 text-sm">
-          {emails.length === 0 ? "No emails sent yet." : "No emails match your search."}
-        </div>
-      ) : (
-        <div className="rounded-2xl border border-slate-200 divide-y divide-slate-100">
-          {filteredEmails.map((email) => {
-            const isOpen = expandedGuid === email.guid;
-            return (
-            <div key={email.guid}>
-              <div
-                onClick={() => setExpandedGuid((g) => (g === email.guid ? null : email.guid))}
-                className="px-4 py-3.5 hover:bg-slate-50 transition-colors cursor-pointer"
-              >
-                <div className="flex items-center justify-between gap-3 mb-1">
-                  <span className="text-sm font-bold text-slate-800 truncate">To: {email.toAddress}</span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {email.repliedAt ? (
-                      <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2 py-0.5">
-                        <CheckCircle2 size={11} /> Replied
-                      </span>
-                    ) : (
-                      <span className="flex items-center gap-1 text-[11px] font-bold text-slate-500 bg-slate-100 rounded-full px-2 py-0.5">
-                        <Clock size={11} /> No reply yet
-                      </span>
-                    )}
-                    <span className="text-[11px] text-slate-400 whitespace-nowrap">{formatDate(email.sentAt)} · {daysSince(email.sentAt)}d ago</span>
-                  </div>
+      <div className="grid lg:grid-cols-[minmax(320px,2fr)_3fr] min-h-[520px]">
+        <div className={"border-slate-200 lg:border-r lg:max-h-[640px] overflow-y-auto " + (selectedEmail ? "hidden lg:block" : "")}>
+          {loading ? (
+            <div className="divide-y divide-slate-100">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <div key={i} className="px-4 py-4 animate-pulse space-y-2">
+                  <div className="h-3 w-2/3 rounded bg-slate-100" />
+                  <div className="h-3 w-full rounded bg-slate-100" />
+                  <div className="h-3 w-1/3 rounded bg-slate-100" />
                 </div>
-                <p className="text-sm text-slate-600 truncate mb-1.5">{email.subject || "(no subject)"}</p>
-                <div className="flex items-center justify-between gap-3 flex-wrap">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-600">{purposeLabel(email.purpose)}</span>
-                    <span className="text-[11px] text-slate-400">{email.companyName || "All companies"}</span>
-                    {email.remindersSent > 0 && (
-                      <span className="flex items-center gap-1 text-[11px] font-bold text-amber-700">
-                        <Bell size={11} /> {email.remindersSent} reminder{email.remindersSent !== 1 ? "s" : ""} sent
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    onClick={(e) => { e.stopPropagation(); handleRemind(email); }}
-                    disabled={remindingGuid === email.guid}
-                    className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 px-3 py-1.5 rounded-lg transition-colors shrink-0"
-                  >
-                    {remindingGuid === email.guid ? <Loader2 className="animate-spin" size={13} /> : <Bell size={13} />}
-                    Send Reminder
-                  </button>
-                </div>
-              </div>
-              {isOpen && (
-                <div className="px-4 pb-4 -mt-1">
-                  <div className="border border-slate-200 rounded-xl p-4 bg-slate-50 text-sm text-slate-700 whitespace-pre-wrap leading-relaxed">
-                    {email.body || <span className="text-slate-400 italic">(empty message)</span>}
-                  </div>
-                </div>
-              )}
+              ))}
             </div>
-            );
-          })}
+          ) : filteredEmails.length === 0 ? (
+            <div className="grid place-items-center py-20 px-6 text-center">
+              <div>
+                <MailOpen size={34} className="mx-auto text-slate-300 mb-3" />
+                <p className="text-sm font-semibold text-slate-700">{emails.length === 0 ? "No emails sent yet" : "No mail matches your search"}</p>
+                <p className="text-xs text-slate-400 mt-1">{emails.length === 0 ? "Mails you send from the portal will show up here." : "Try a different word or date."}</p>
+              </div>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {filteredEmails.map((email, i) => {
+                const active = expandedGuid === email.guid;
+                return (
+                  <button
+                    type="button"
+                    key={email.guid}
+                    onClick={() => setExpandedGuid(email.guid)}
+                    style={{ animationDelay: `${Math.min(i, 12) * 30}ms` }}
+                    className={"mail-rise w-full text-left px-4 py-3 flex gap-3 transition-colors border-l-2 " + (active ? "bg-indigo-50/70 border-indigo-600" : "border-transparent hover:bg-slate-50")}
+                  >
+                    <span className={"grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-bold " + (active ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600")}>{initial(email.toAddress)}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-baseline justify-between gap-2">
+                        <span className="truncate text-sm font-semibold text-slate-900">{email.toAddress}</span>
+                        <span className="shrink-0 text-[11px] text-slate-400">{daysSince(email.sentAt)}d ago</span>
+                      </span>
+                      <span className="block truncate text-sm text-slate-600">{email.subject || "(no subject)"}</span>
+                      <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700">{purposeLabel(email.purpose)}</span>
+                        {email.repliedAt ? (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700"><CheckCircle2 size={11} /> Replied</span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-500"><Clock size={11} /> No reply</span>
+                        )}
+                        {email.remindersSent > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700"><Bell size={11} /> {email.remindersSent}</span>
+                        )}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
-      )}
+
+        <div className={"lg:max-h-[640px] overflow-y-auto bg-white " + (selectedEmail ? "" : "hidden lg:block")}>
+          {!selectedEmail ? (
+            <div className="grid h-full min-h-[360px] place-items-center text-center px-6">
+              <div>
+                <MailOpen size={38} className="mx-auto text-slate-300 mb-3" />
+                <p className="text-sm font-semibold text-slate-600">Select a mail to read it</p>
+              </div>
+            </div>
+          ) : (
+            <div key={selectedEmail.guid} className="mail-fade p-5 sm:p-6">
+              <button type="button" onClick={() => setExpandedGuid(null)} className="lg:hidden mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-indigo-600">
+                <ArrowLeft size={15} /> Back to list
+              </button>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <h3 className="text-lg font-bold text-slate-900 leading-snug">{selectedEmail.subject || "(no subject)"}</h3>
+                <button
+                  type="button"
+                  onClick={() => handleRemind(selectedEmail)}
+                  disabled={remindingGuid === selectedEmail.guid}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {remindingGuid === selectedEmail.guid ? <Loader2 className="animate-spin" size={13} /> : <Bell size={13} />}
+                  Send reminder
+                </button>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700">{purposeLabel(selectedEmail.purpose)}</span>
+                {selectedEmail.repliedAt ? (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700"><CheckCircle2 size={11} /> Replied</span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500"><Clock size={11} /> No reply yet</span>
+                )}
+                {selectedEmail.remindersSent > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700"><Bell size={11} /> {selectedEmail.remindersSent} reminder{selectedEmail.remindersSent !== 1 ? "s" : ""} sent</span>
+                )}
+                <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600" title="The company this mail was sent from"><Building2 size={11} /> {selectedEmail.companyName || "no company recorded"}</span>
+              </div>
+
+              <dl className="mt-4 grid grid-cols-[56px_1fr] gap-y-1.5 text-sm border-y border-slate-100 py-3">
+                <dt className="text-slate-400">To</dt><dd className="text-slate-800 break-words">{selectedEmail.toAddress}</dd>
+                {selectedEmail.ccAddress ? (<><dt className="text-slate-400">Cc</dt><dd className="text-slate-800 break-words">{selectedEmail.ccAddress}</dd></>) : null}
+                <dt className="text-slate-400">Sent</dt><dd className="text-slate-800">{formatDate(selectedEmail.sentAt)} · {daysSince(selectedEmail.sentAt)} days ago</dd>
+              </dl>
+
+              <div className="mt-4 text-sm leading-relaxed text-slate-700">
+                <SentMailBody html={selectedEmail.bodyHtml} text={selectedEmail.body} />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

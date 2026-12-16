@@ -34,7 +34,7 @@ export const DELETE = withErrorHandling(async (request) => {
   const name = String(filename || "").trim();
   if (!name) throw new ApiError(400, "filename is required.");
 
-  const [rows] = await mysqlPool.query("SELECT attachments FROM email_templates WHERE attachments LIKE ?", [`%${name.replace(/[%_\\]/g, "")}%`]);
+  const [rows] = await mysqlPool.query("SELECT attachments FROM email_templates WHERE attachments LIKE ?", [`%${name.replace(/[%_\\]/g, (c) => "\\" + c)}%`]);
   if (rows.some((r) => parseTemplateAttachments(r.attachments).some((a) => a.filename === name))) {
     return NextResponse.json({ message: "File is used by a saved template — kept." });
   }

@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Download, Loader2, Search, ShieldAlert, X } from "lucide-react";
 import Swal from "sweetalert2";
 import { printerService } from "@/lib/services/api";
+import Pagination from "@/components/common/Pagination";
 
 const METHODS = ["GET", "POST", "PUT", "DELETE"];
 const PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
@@ -81,7 +82,7 @@ export default function ApiLogs({ currentUser, hasPermission }) {
     <div className="space-y-6 text-slate-900">
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm ring-1 ring-slate-100">
         <div className="border-b border-slate-100 bg-white px-5 py-5">
-          <h1 className="text-2xl font-black tracking-tight text-slate-950">API Request Logs</h1>
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">API Request Logs</h1>
           <p className="mt-1 text-sm font-medium text-slate-500">
             Every API call — who called it, when, and what error (if any) it returned.
           </p>
@@ -219,38 +220,7 @@ export default function ApiLogs({ currentUser, hasPermission }) {
         )}
 
         {total > 0 && (
-          <div className="flex flex-col gap-3 border-t border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-3">
-              <span className="text-sm text-slate-600">Page {page} of {totalPages} ({total} total)</span>
-              <select
-                value={limit}
-                onChange={(e) => setLimit(Number(e.target.value))}
-                className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-bold text-slate-600 outline-none focus:border-indigo-400"
-              >
-                {PAGE_SIZE_OPTIONS.map((val) => (
-                  <option key={val} value={val}>{val} per page</option>
-                ))}
-              </select>
-            </div>
-            {totalPages > 1 && (
-              <div className="flex gap-2">
-                <button
-                  disabled={page === 1 || loading}
-                  onClick={() => fetchLogs(page - 1)}
-                  className="rounded border border-slate-300 px-3 py-1 text-sm font-medium hover:bg-slate-50 disabled:opacity-50"
-                >
-                  Previous
-                </button>
-                <button
-                  disabled={page >= totalPages || loading}
-                  onClick={() => fetchLogs(page + 1)}
-                  className="rounded border border-slate-300 px-3 py-1 text-sm font-medium hover:bg-slate-50 disabled:opacity-50"
-                >
-                  Next
-                </button>
-              </div>
-            )}
-          </div>
+          <Pagination currentPage={page} pageSize={limit} totalRecords={total} onPageChange={(n) => fetchLogs(n)} onPageSizeChange={setLimit} pageSizes={PAGE_SIZE_OPTIONS} disabled={loading} />
         )}
       </div>
 

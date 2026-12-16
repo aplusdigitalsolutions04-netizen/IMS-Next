@@ -3,7 +3,7 @@ import { randomUUID } from "crypto";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, ApiError } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
-import { authorizeGroups } from "@/lib/contractGroupsHelpers";
+import { authorizeGroups, requireGroupFlag } from "@/lib/contractGroupsHelpers";
 
 const COLORS = ["slate", "emerald", "rose", "amber", "indigo", "sky", "violet", "orange"];
 const cleanColor = (c) => (COLORS.includes(c) ? c : "slate");
@@ -18,6 +18,7 @@ export const GET = withErrorHandling(async (request) => {
 export const POST = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   await authorizeGroups(user);
+  requireGroupFlag(user, "allow_group_edit", "change the commission statuses");
   const { label, color } = await parseJsonBody(request);
   const clean = String(label || "").trim();
   if (!clean) throw new ApiError(400, "Status name is required.");
@@ -32,6 +33,7 @@ export const POST = withErrorHandling(async (request) => {
 export const PUT = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   await authorizeGroups(user);
+  requireGroupFlag(user, "allow_group_edit", "change the commission statuses");
   const { guid, label, color } = await parseJsonBody(request);
   if (!guid) throw new ApiError(400, "Status guid is required.");
   const sets = [];
@@ -50,6 +52,7 @@ export const PUT = withErrorHandling(async (request) => {
 export const DELETE = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   await authorizeGroups(user);
+  requireGroupFlag(user, "allow_group_edit", "change the commission statuses");
   const guid = new URL(request.url).searchParams.get("guid");
   if (!guid) throw new ApiError(400, "Status guid is required.");
   await mysqlPool.query("UPDATE contract_group_commission_statuses SET isActive = 0 WHERE guid = ?", [guid]);

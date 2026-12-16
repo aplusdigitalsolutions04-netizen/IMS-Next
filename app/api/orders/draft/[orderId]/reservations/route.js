@@ -56,6 +56,25 @@ export const POST = withErrorHandling(async (request, { params }) => {
     );
     if (!orderRows.length) throw new ApiError(404, "Draft order not found.");
 
+    // Release what every item of this order had reserved BEFORE re-reserving anything. Done per item inside the loop
+    // below, a serial moved from one item to another (item 2 gives it up, item 1 takes it) was still held by item 2
+    // when item 1 was processed, and Save failed with "no longer Available - please re-select it".
+    const allItemGuids = items.map((it) => it && it.draftItemGuid).filter(Boolean);
+    if (allItemGuids.length > 0) {
+      const marks = allItemGuids.map(() => "?").join(",");
+      const [held] = await conn.query(
+        `SELECT serialGuid FROM order_draft_reservations WHERE draftItemGuid IN (${marks}) AND companyGuid = ? AND serialGuid IS NOT NULL FOR UPDATE`,
+        [...allItemGuids, user.companyId]
+      );
+      for (const row of held) {
+        await conn.query(
+          "UPDATE inventorystockinserial SET serialStatus = 'Available' WHERE guid = ? AND companyGuid = ? AND serialStatus = 'Reserved'",
+          [row.serialGuid, user.companyId]
+        );
+      }
+      await conn.query(`DELETE FROM order_draft_reservations WHERE draftItemGuid IN (${marks}) AND companyGuid = ?`, [...allItemGuids, user.companyId]);
+    }
+
     for (const item of items) {
       const { draftItemGuid, units } = item;
       if (!draftItemGuid || !Array.isArray(units)) continue;

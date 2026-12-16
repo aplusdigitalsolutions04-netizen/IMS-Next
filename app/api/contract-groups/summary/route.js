@@ -3,7 +3,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest } from "@/lib/auth";
 import { withErrorHandling } from "@/lib/apiResponse";
 import {
-  authorizeGroups, scopeCompanyGuids, loadUngroupedContracts, findOrdersForClient, fieldValue, parseJson, CANCELLED_SOURCE_STATUSES,
+  authorizeGroups, scopeCompanyGuids, loadUngroupedContracts, findOrdersForClient, fieldValue, parseJson, CANCELLED_SOURCE_STATUSES, groupVisibility, ownRowsFilter,
 } from "@/lib/contractGroupsHelpers";
 
 // Dashboard card: group totals + how many NEW matching contracts/orders are
@@ -14,9 +14,12 @@ export const GET = withErrorHandling(async (request) => {
   await authorizeGroups(user);
   const scope = scopeCompanyGuids(user);
 
+  // The dashboard card follows the company you are working in (like the Groups list does).
+  const vis = groupVisibility(user, user.companyId);
+  const own = ownRowsFilter(user);
   const [groups] = await mysqlPool.query(
-    `SELECT guid, name, matchValues, clientGuid FROM contract_groups WHERE isDeleted = 0 ${scope ? "AND companyGuid IN (?)" : ""} ORDER BY createdAt DESC`,
-    scope ? [scope] : []
+    `SELECT g.guid, g.name, g.matchValues, g.clientGuid FROM contract_groups g WHERE g.isDeleted = 0 AND ${vis.sql} ORDER BY g.createdAt DESC`,
+    vis.params
   );
   if (groups.length === 0) return NextResponse.json({ totals: { groups: 0, totalOrderValue: 0, pendingDispatch: 0, newMatches: 0 }, groups: [] });
 
@@ -26,8 +29,8 @@ export const GET = withErrorHandling(async (request) => {
             COUNT(DISTINCT contractNumber) AS contractCount,
             SUM(CASE WHEN sourceStatus IN (?) THEN 0 ELSE orderAmount END) AS totalOrderValue,
             SUM(CASE WHEN sourceStatus IN (?) THEN 0 ELSE GREATEST(orderQty - qtyDelivered, 0) END) AS pendingDispatch
-       FROM contract_group_rows WHERE groupGuid IN (?) GROUP BY groupGuid`,
-    [CANCELLED_SOURCE_STATUSES, CANCELLED_SOURCE_STATUSES, guids]
+       FROM contract_group_rows WHERE groupGuid IN (?) ${own.sql} GROUP BY groupGuid`,
+    [CANCELLED_SOURCE_STATUSES, CANCELLED_SOURCE_STATUSES, guids, ...own.params]
   );
   const statByGroup = new Map(stats.map((s) => [s.groupGuid, s]));
 

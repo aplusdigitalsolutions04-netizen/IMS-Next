@@ -3,6 +3,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { printerService } from '@/lib/services/api';
 import { History, Filter, X, Loader2, Search, Calendar, Shield, Activity, ArrowRight, User, MapPin } from 'lucide-react';
 import { format } from 'date-fns';
+import Pagination from "@/components/common/Pagination";
 
 export default function UserActivity() {
   const [logs, setLogs] = useState([]);
@@ -280,73 +281,7 @@ export default function UserActivity() {
 
         {/* Pagination Section */}
         {totalRecords > 0 && (
-          <div className="bg-slate-50/80 border-t border-slate-100 px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-4 mt-auto">
-            <div className="flex items-center gap-4">
-              <span className="text-xs text-slate-500 font-medium">
-                Showing <span className="font-bold text-slate-700">{(currentPage - 1) * pageSize + 1}</span> to <span className="font-bold text-slate-700">{Math.min(currentPage * pageSize, totalRecords)}</span> of <span className="font-bold text-slate-700">{totalRecords}</span> entries
-              </span>
-
-              <div className="flex items-center gap-2">
-                <select
-                  className="bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-bold text-slate-600 outline-none focus:border-indigo-400 transition-all cursor-pointer shadow-sm"
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    setCurrentPage(1); // Changing this state alongside pageSize will perfectly trigger the unified useEffect
-                  }}
-                >
-                  {[10, 25, 50, 100].map(val => (
-                    <option key={val} value={val}>{val} per page</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                disabled={currentPage === 1}
-                onClick={() => setCurrentPage(prev => prev - 1)}
-                className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:bg-white hover:text-indigo-600 hover:border-indigo-200 disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:border-slate-200 disabled:hover:text-slate-500 transition-all shadow-sm"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M15 19l-7-7 7-7" /></svg>
-              </button>
-
-              <div className="flex items-center gap-1">
-                {(() => {
-                  const totalPages = Math.ceil(totalRecords / pageSize);
-                  const windowSize = Math.min(5, totalPages);
-                  // Slides the 5-button window so it's centered on the
-                  // current page instead of always starting at 1.
-                  let start = Math.max(1, currentPage - Math.floor(windowSize / 2));
-                  const end = Math.min(totalPages, start + windowSize - 1);
-                  start = Math.max(1, end - windowSize + 1);
-                  return Array.from({ length: windowSize }, (_, i) => start + i);
-                })().map((pageNum) => {
-                  const isActive = currentPage === pageNum;
-                  return (
-                    <button
-                      key={pageNum}
-                      onClick={() => setCurrentPage(pageNum)}
-                      className={`min-w-[32px] h-8 px-2 rounded-lg text-xs font-bold transition-all shadow-sm ${isActive
-                          ? 'bg-slate-900 text-white border border-slate-900'
-                          : 'bg-white border border-slate-200 text-slate-600 hover:border-indigo-300 hover:text-indigo-600'
-                        }`}
-                    >
-                      {pageNum}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <button
-                disabled={currentPage >= Math.ceil(totalRecords / pageSize)}
-                onClick={() => setCurrentPage(prev => prev + 1)}
-                className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:bg-white hover:text-indigo-600 hover:border-indigo-200 disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:border-slate-200 disabled:hover:text-slate-500 transition-all shadow-sm"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M9 5l7 7-7 7" /></svg>
-              </button>
-            </div>
-          </div>
+          <Pagination currentPage={currentPage} pageSize={pageSize} totalRecords={totalRecords} onPageChange={setCurrentPage} onPageSizeChange={(n) => { setPageSize(n); setCurrentPage(1); }} />
         )}
       </div>
     </div>

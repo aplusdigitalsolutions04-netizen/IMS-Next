@@ -5,6 +5,17 @@ import Swal from "sweetalert2";
 import api from "@/lib/client/apiClient";
 import RichTextEditor from "./RichTextEditor";
 import { getStoredUser } from "@/lib/client/auth";
+import { useCanDelete } from "@/lib/client/useCanDelete";
+
+// "20 Nov 2026, 1:15 pm" - when the account was added; "-" for an account with no date.
+function formatAdded(value) {
+  if (!value) return "-";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "-";
+  const date = d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+  const time = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true }).toLowerCase();
+  return `${date}, ${time}`;
+}
 
 const EMPTY_FORM = {
   guid: null,
@@ -25,16 +36,25 @@ const EMPTY_FORM = {
   imapSecure: true,
   signature: "",
   sharedWith: [],
+  createdBy: null, // who added the account; empty while adding a new one (that will be the current user)
 };
 
 export default function EmailAccounts() {
+  const canDelete = useCanDelete("emailAccounts");
   const currentUser = getStoredUser();
   const isAdmin = currentUser?.role === "Admin";
+  const me = String(currentUser?.id ?? "");
+  // Edit: Admin, the person who added the account, and the people it is shared with.
+  // Delete and sharing: Admin and the person who added it. (Same rules the API enforces.)
+  const isOwnerOf = (acc) => !!acc.createdBy && String(acc.createdBy) === me;
+  const canEditAccount = (acc) => isAdmin || isOwnerOf(acc) || (Array.isArray(acc.sharedWith) && acc.sharedWith.map(String).includes(me));
+  const canRemoveAccount = (acc) => canDelete && (isAdmin || isOwnerOf(acc));
 
   const [accounts, setAccounts] = useState([]);
   const [companies, setCompanies] = useState([]);
   const [purposes, setPurposes] = useState([]);
   const [users, setUsers] = useState([]);
+  const [shareSearch, setShareSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -51,16 +71,14 @@ export default function EmailAccounts() {
       // too, even though those two calls succeed fine on their own.
       // allSettled + a per-call fallback keeps the rest of the page
       // working; the company dropdown just stays empty for that role.
-      // /users is only fetched for Admin — it's the "Shared With" picker,
-      // which only Admin can even use (see the sharedWith save gate on the
-      // API side), so a non-admin has no need for it and may well lack the
-      // "users" permission that route requires anyway.
+      // The "Shared With" picker (Admin and the person who added the account can use it) gets its people from
+      // /email-accounts/share-users, which needs only the Email Accounts permission, not User Management.
       const calls = [
         api.get("/email-accounts"),
         api.get("/companies"),
         api.get("/email-purposes"),
       ];
-      if (isAdmin) calls.push(api.get("/users"));
+      calls.push(api.get("/email-accounts/share-users"));
       const [accRes, compRes, purpRes, usersRes] = await Promise.allSettled(calls);
       if (accRes.status === "fulfilled") setAccounts(accRes.value.data?.data || []);
       else console.error("Failed to load email accounts:", accRes.reason);
@@ -68,8 +86,8 @@ export default function EmailAccounts() {
       else setCompanies([]);
       if (purpRes.status === "fulfilled") setPurposes(purpRes.value.data?.data || []);
       else console.error("Failed to load email purposes:", purpRes.reason);
-      if (isAdmin && usersRes?.status === "fulfilled") setUsers(usersRes.value.data?.data || []);
-      else if (isAdmin) console.error("Failed to load users:", usersRes?.reason);
+      if (usersRes?.status === "fulfilled") setUsers(usersRes.value.data?.data || []);
+      else console.error("Failed to load users to share with:", usersRes?.reason);
     } finally {
       setLoading(false);
     }
@@ -83,6 +101,7 @@ export default function EmailAccounts() {
     const defaultPurpose = purposes.find((p) => p.purposeKey === "general" && p.isActive) || purposes.find((p) => p.isActive);
     setForm({ ...EMPTY_FORM, purpose: defaultPurpose?.purposeKey || "general" });
     setTestResult(null);
+    setShareSearch("");
     setShowForm(true);
   };
 
@@ -106,10 +125,18 @@ export default function EmailAccounts() {
       imapSecure: acc.imapSecure === undefined ? true : !!acc.imapSecure,
       signature: acc.signature || "",
       sharedWith: Array.isArray(acc.sharedWith) ? acc.sharedWith.map(String) : [],
+      createdBy: acc.createdBy || null,
     });
     setTestResult(null);
+    setShareSearch("");
     setShowForm(true);
   };
+
+  // People this account can be shared with: everyone except me and the person who added it (they already have it).
+  const shareable = users.filter((u) => String(u.id) !== me && String(u.id) !== String(form.createdBy || ""));
+  const shareNeedle = shareSearch.trim().toLowerCase();
+  const shareShown = shareNeedle ? shareable.filter((u) => String(u.name || "").toLowerCase().includes(shareNeedle)) : shareable;
+  const selectedShared = shareable.filter((u) => form.sharedWith.includes(String(u.id))).length;
 
   const SMTP_FIELDS = ["smtpHost", "smtpPort", "smtpSecure", "smtpUser", "smtpPass"];
   const handleField = (key, value) => {
@@ -194,79 +221,94 @@ export default function EmailAccounts() {
   };
 
   return (
-    <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-6">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h2 className="text-xl font-black text-slate-800 flex items-center gap-2.5">
-            <Mail className="text-indigo-600" size={24} /> Email Accounts
-          </h2>
-          <p className="text-sm text-slate-400 mt-1">
-            Configure SMTP accounts per company and purpose. Falls back to the default SMTP account when nothing matches.
-          </p>
+    <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+      <style>{`@keyframes accRise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}@keyframes accFade{from{opacity:0}to{opacity:1}}@keyframes accPop{from{opacity:0;transform:translateY(24px) scale(.98)}to{opacity:1;transform:none}}`}</style>
+      <div className="flex flex-wrap items-center gap-3 px-5 py-4 border-b border-slate-200">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="grid h-10 w-10 place-items-center rounded-xl bg-indigo-600 text-white shrink-0"><Mail size={18} /></span>
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold text-slate-900 leading-tight">Email accounts</h2>
+            <p className="text-xs text-slate-500">SMTP accounts per company and purpose. The default account is used when nothing matches.</p>
+          </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            onClick={openNew}
-            className="bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-md shadow-indigo-100"
-          >
-            <Plus size={16} /> New Account
-          </button>
-        </div>
+        <div className="flex-1" />
+        <button
+          onClick={openNew}
+          className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 active:scale-[.98]"
+        >
+          <Plus size={16} /> New account
+        </button>
       </div>
 
-      {loading ? (
-        <div className="flex justify-center py-12">
-          <Loader2 className="animate-spin text-indigo-600" size={26} />
-        </div>
-      ) : accounts.length === 0 ? (
-        <div className="text-center py-12 text-slate-400 text-sm">
-          No email accounts configured yet — the app currently falls back to the single SMTP_* account in .env.local.
-        </div>
-      ) : (
-        <div className="overflow-x-auto rounded-2xl border border-slate-200">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200">
-                <th className="p-3 text-xs font-black text-slate-500 uppercase whitespace-nowrap">Name</th>
-                <th className="p-3 text-xs font-black text-slate-500 uppercase whitespace-nowrap">Company</th>
-                <th className="p-3 text-xs font-black text-slate-500 uppercase whitespace-nowrap">From Email</th>
-                <th className="p-3 text-xs font-black text-slate-500 uppercase whitespace-nowrap">SMTP Host</th>
-                <th className="p-3 text-xs font-black text-slate-500 uppercase whitespace-nowrap">Status</th>
-                <th className="p-3 text-xs font-black text-slate-500 uppercase whitespace-nowrap">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {accounts.map((acc) => (
-                <tr key={acc.guid} className="hover:bg-slate-50">
-                  <td className="p-3 font-bold text-slate-700 whitespace-nowrap">{acc.accountName}</td>
-                  <td className="p-3 whitespace-nowrap text-slate-600">{acc.companyName || <span className="text-slate-400">All companies</span>}</td>
-                  <td className="p-3 whitespace-nowrap text-slate-600">{acc.fromEmail}</td>
-                  <td className="p-3 whitespace-nowrap text-slate-500">{acc.smtpHost}:{acc.smtpPort}</td>
-                  <td className="p-3 whitespace-nowrap">
-                    <span className={`px-2 py-1 rounded-full text-xs font-bold ${acc.isActive ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
-                      {acc.isActive ? "Active" : "Inactive"}
-                    </span>
-                  </td>
-                  <td className="p-3 whitespace-nowrap">
-                    <div className="flex items-center gap-2">
-                      <button onClick={() => openEdit(acc)} className="text-indigo-500 hover:text-indigo-700" title="Edit">
-                        <Pencil size={16} />
+      <div className="p-5 bg-slate-50/60">
+        {loading ? (
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="h-40 animate-pulse rounded-xl border border-slate-200 bg-white" />
+            ))}
+          </div>
+        ) : accounts.length === 0 ? (
+          <div className="grid place-items-center py-16 text-center">
+            <div>
+              <Mail size={34} className="mx-auto mb-3 text-slate-300" />
+              <p className="text-sm font-semibold text-slate-700">No email accounts yet</p>
+              <p className="mt-1 text-xs text-slate-400 max-w-sm">Until you add one, the app sends through the single SMTP account in .env.local.</p>
+            </div>
+          </div>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {accounts.map((acc, i) => (
+              <div
+                key={acc.guid}
+                style={{ animation: "accRise .4s ease both", animationDelay: `${Math.min(i, 9) * 50}ms` }}
+                className="group rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md"
+              >
+                <div className="flex items-start gap-3">
+                  <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-indigo-50 text-sm font-bold text-indigo-700">
+                    {(String(acc.accountName || "?").trim()[0] || "?").toUpperCase()}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold text-slate-900">{acc.accountName}</p>
+                    <p className="truncate text-xs text-slate-500">{acc.fromEmail}</p>
+                  </div>
+                  <span className={"inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium " + (acc.isActive ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500")}>
+                    <span className={"h-1.5 w-1.5 rounded-full " + (acc.isActive ? "bg-emerald-500" : "bg-slate-400")} />
+                    {acc.isActive ? "Active" : "Inactive"}
+                  </span>
+                </div>
+                <dl className="mt-4 grid grid-cols-[72px_1fr] gap-y-1.5 text-xs">
+                  <dt className="text-slate-400">Company</dt><dd className="truncate text-slate-700">{acc.companyName || "All companies"}</dd>
+                  <dt className="text-slate-400">SMTP</dt><dd className="truncate text-slate-700">{acc.smtpHost}:{acc.smtpPort}</dd>
+                  <dt className="text-slate-400">Purpose</dt><dd className="truncate text-slate-700">{acc.purpose || "general"}</dd>
+                  <dt className="text-slate-400">Added</dt><dd className="truncate text-slate-700" title={acc.createdAt ? String(acc.createdAt) : ""}>{formatAdded(acc.createdAt)}</dd>
+                </dl>
+                <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
+                  {acc.imapEnabled ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700">Reads replies</span>
+                  ) : <span />}
+                  <div className="flex items-center gap-1">
+                    {canEditAccount(acc) && (
+                      <button onClick={() => openEdit(acc)} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-indigo-700" title="Edit">
+                        <Pencil size={13} /> Edit
                       </button>
-                      <button onClick={() => handleDelete(acc)} className="text-rose-500 hover:text-rose-700" title="Delete">
-                        <Trash2 size={16} />
+                    )}
+                    {canRemoveAccount(acc) && (
+                      <button onClick={() => handleDelete(acc)} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-500 transition hover:bg-rose-50 hover:text-rose-600" title="Delete">
+                        <Trash2 size={13} />
                       </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
 
       {showForm && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden max-h-[90vh] flex flex-col">
+        <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-0 sm:p-4" style={{ animation: "accFade .2s ease both" }}>
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl ring-1 ring-slate-200 w-full max-w-3xl overflow-hidden max-h-[94vh] sm:max-h-[90vh] flex flex-col" style={{ animation: "accPop .3s cubic-bezier(.2,.9,.3,1.1) both" }}>
             <div className="flex items-center justify-between p-4 border-b border-slate-200 shrink-0">
               <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
                 <ShieldCheck size={18} className="text-indigo-600" /> {form.guid ? "Edit" : "New"} Email Account
@@ -278,7 +320,7 @@ export default function EmailAccounts() {
 
             <div className="p-5 overflow-y-auto space-y-4">
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">Account Name</label>
+                <label className="block text-xs font-medium text-slate-500 mb-1">Account Name</label>
                 <input
                   value={form.accountName}
                   onChange={(e) => handleField("accountName", e.target.value)}
@@ -288,7 +330,7 @@ export default function EmailAccounts() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">Company</label>
+                <label className="block text-xs font-medium text-slate-500 mb-1">Company</label>
                 <select
                   value={form.companyGuid}
                   onChange={(e) => handleField("companyGuid", e.target.value)}
@@ -303,7 +345,7 @@ export default function EmailAccounts() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="col-span-2 sm:col-span-1">
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">SMTP Host</label>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">SMTP Host</label>
                   <input
                     value={form.smtpHost}
                     onChange={(e) => handleField("smtpHost", e.target.value)}
@@ -312,7 +354,7 @@ export default function EmailAccounts() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">Port</label>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">Port</label>
                   <input
                     type="number"
                     value={form.smtpPort}
@@ -330,7 +372,7 @@ export default function EmailAccounts() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">SMTP Username</label>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">SMTP Username</label>
                   <input
                     value={form.smtpUser}
                     onChange={(e) => handleField("smtpUser", e.target.value)}
@@ -338,7 +380,7 @@ export default function EmailAccounts() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">
+                  <label className="block text-xs font-medium text-slate-500 mb-1">
                     SMTP Password {form.guid && <span className="normal-case font-medium text-slate-400">(leave blank to keep current)</span>}
                   </label>
                   <input
@@ -369,7 +411,7 @@ export default function EmailAccounts() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">From Name</label>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">From Name</label>
                   <input
                     value={form.fromName}
                     onChange={(e) => handleField("fromName", e.target.value)}
@@ -378,7 +420,7 @@ export default function EmailAccounts() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">From Email</label>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">From Email</label>
                   <input
                     value={form.fromEmail}
                     onChange={(e) => handleField("fromEmail", e.target.value)}
@@ -388,7 +430,7 @@ export default function EmailAccounts() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">
+                <label className="block text-xs font-medium text-slate-500 mb-1">
                   Signature <span className="normal-case font-medium text-slate-400">(inserted with one click when composing)</span>
                 </label>
                 <RichTextEditor
@@ -399,33 +441,50 @@ export default function EmailAccounts() {
                 />
               </div>
 
-              {isAdmin && (
+              {(isAdmin || !form.guid || String(form.createdBy) === me) && (
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5 flex items-center gap-1.5">
-                    <UsersIcon size={13} /> Shared With <span className="normal-case font-medium text-slate-400">(besides you, who else can read this account&apos;s Inbox/Sent/Compose)</span>
+                  <label className="block text-xs font-medium text-slate-500 mb-1.5 flex items-center gap-1.5">
+                    <UsersIcon size={13} /> Shared With <span className="normal-case font-medium text-slate-400">(they can read this account&apos;s Inbox/Sent/Compose and edit its settings; only Admin and the person who added it can delete it)</span>
                   </label>
-                  {users.filter((u) => u.id !== currentUser?.id).length === 0 ? (
+                  {shareable.length === 0 ? (
                     <p className="text-xs text-slate-400 italic">No other users to share with.</p>
                   ) : (
-                    <div className="grid grid-cols-2 gap-1.5 max-h-40 overflow-y-auto border border-slate-200 rounded-xl p-2.5">
-                      {users.filter((u) => u.id !== currentUser?.id).map((u) => {
-                        const checked = form.sharedWith.includes(String(u.id));
-                        return (
-                          <label key={u.id} className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                const next = e.target.checked
-                                  ? [...form.sharedWith, String(u.id)]
-                                  : form.sharedWith.filter((id) => id !== String(u.id));
-                                handleField("sharedWith", next);
-                              }}
-                            />
-                            {u.fullName || u.username}
-                          </label>
-                        );
-                      })}
+                    <div className="rounded-xl border border-slate-200">
+                      <div className="flex items-center gap-2 border-b border-slate-100 p-2">
+                        <input
+                          type="text"
+                          value={shareSearch}
+                          onChange={(e) => setShareSearch(e.target.value)}
+                          placeholder="Search people"
+                          className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/20"
+                        />
+                        <span className="shrink-0 text-[11px] font-semibold text-slate-500">{selectedShared} selected</span>
+                        {selectedShared > 0 && (
+                          <button type="button" onClick={() => handleField("sharedWith", [])} className="shrink-0 text-[11px] font-semibold text-indigo-600 hover:text-indigo-700">Clear</button>
+                        )}
+                      </div>
+                      <div className="max-h-48 divide-y divide-slate-100 overflow-y-auto">
+                        {shareShown.length === 0 ? (
+                          <p className="p-3 text-xs italic text-slate-400">No one matches &quot;{shareSearch}&quot;.</p>
+                        ) : shareShown.map((u) => {
+                          const checked = form.sharedWith.includes(String(u.id));
+                          return (
+                            <label key={u.id} className={"flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm transition " + (checked ? "bg-indigo-50/60 font-semibold text-indigo-800" : "text-slate-700 hover:bg-slate-50")}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const next = e.target.checked
+                                    ? [...form.sharedWith, String(u.id)]
+                                    : form.sharedWith.filter((id) => id !== String(u.id));
+                                  handleField("sharedWith", next);
+                                }}
+                              />
+                              {u.name}
+                            </label>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -477,7 +536,7 @@ export default function EmailAccounts() {
               <button
                 onClick={handleSave}
                 disabled={saving}
-                className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-50 text-white px-6 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-md transition-all"
+                className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-6 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm transition active:scale-[.98]"
               >
                 {saving ? <Loader2 className="animate-spin" size={18} /> : <Save size={18} />}
                 {saving ? "Saving..." : "Save Account"}

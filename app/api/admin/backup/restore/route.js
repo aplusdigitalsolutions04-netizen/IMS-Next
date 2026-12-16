@@ -5,6 +5,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requirePermission, ApiError } from "@/lib/auth";
 import { withErrorHandling } from "@/lib/apiResponse";
 import { uploadDir } from "@/lib/upload";
+import { logAudit } from "@/lib/auditTrail";
 
 // Batches inserts to stay well under MySQL's ~65535-placeholder-per-query
 // limit and avoid oversized packets on tables with many columns/rows.
@@ -130,6 +131,7 @@ export const POST = withErrorHandling(async (request) => {
     }
   }
 
+  await logAudit(request, user, { action: "Backup RESTORED", entityType: "backup", summary: `The database was restored from a backup file (${restored.length} table(s) restored, ${failed.length} failed)` });
   return NextResponse.json({
     message: failed.length > 0 ? "Restore completed with errors." : "Restore completed successfully.",
     restored,

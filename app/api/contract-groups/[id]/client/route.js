@@ -7,6 +7,7 @@ import { withErrorHandling } from "@/lib/apiResponse";
 import { ensureClientsTable } from "@/lib/clientMasterMigration";
 import {
   authorizeGroups, scopeCompanyGuids, loadGroupOrThrow, loadCompanyNames, buildOrderRows, insertRows, findOrdersForClient,
+  requireGroupFlag,
 } from "@/lib/contractGroupsHelpers";
 
 // Only runs when the user says "yes, add to Client Master" — never automatic.
@@ -15,6 +16,7 @@ import {
 export const POST = withErrorHandling(async (request, { params }) => {
   const user = await authenticateRequest(request);
   await authorizeGroups(user);
+  requireGroupFlag(user, "allow_group_edit", "edit this group");
   authorizeMasterWrite(user, "clientMaster", { isCreate: true, denyMessage: "You do not have permission to add clients." });
   await ensureClientsTable();
   const { id } = await params;

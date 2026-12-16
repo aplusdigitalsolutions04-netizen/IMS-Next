@@ -61,6 +61,7 @@ export const GET = withErrorHandling(async (request) => {
        LEFT JOIN fbf_fba_warehouses w ON COALESCE(s.warehouseGuid, tx.warehouseGuid) = w.guid
        WHERE s.serialNumber = ? AND s.isDeleted = 0 AND s.companyGuid = ?
          AND s.serialStatus IN ('FBF', 'FBA', 'Sold')
+       ORDER BY s.createdAt DESC
        LIMIT 1`,
       [user.companyId, serialNumber, user.companyId]
     );

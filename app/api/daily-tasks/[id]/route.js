@@ -73,6 +73,10 @@ export const DELETE = withErrorHandling(async (request, { params }) => {
   const row = await loadOwned(id, user);
 
   await mysqlPool.query("UPDATE daily_tasks SET isDeleted = 1 WHERE guid = ?", [id]);
-  if (row.screenshotFilename) await deleteUploadedFile(row.screenshotFilename);
+  if (row.screenshotFilename) {
+    // one screenshot can be shared by several tasks; delete the file only when no other task still shows it
+    const [[left]] = await mysqlPool.query("SELECT COUNT(*) AS n FROM daily_tasks WHERE screenshotFilename = ? AND isDeleted = 0", [row.screenshotFilename]);
+    if (!left.n) await deleteUploadedFile(row.screenshotFilename);
+  }
   return NextResponse.json({ message: "Deleted" });
 });

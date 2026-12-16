@@ -1,12 +1,12 @@
 "use client";
 import React, { Suspense, lazy, useState } from 'react';
-import { Loader2, Users, ShieldCheck, History, FileText, User, Mail } from 'lucide-react';
+import { Loader2, Users, ShieldCheck, History, FileText, User, Mail, Camera } from 'lucide-react';
 import WarrantyEmailTemplate from './WarrantyEmailTemplate';
+import DashboardPhotoSettings from './DashboardPhotoSettings';
 
 const UsersComp = lazy(() => import('@/components/users/Users'));
 const RolesComp = lazy(() => import('@/components/roles/Roles'));
 const UserActivityComp = lazy(() => import('@/components/userActivity/UserActivity'));
-const ReportsComp = lazy(() => import('@/components/reports/Reports'));
 const ProfilePageComp = lazy(() => import('@/components/profile/ProfilePage'));
 
 const tabFallback = (
@@ -30,8 +30,8 @@ export default function SettingsPage({
     hasPermission('users') && { id: 'users', label: 'User Management', icon: Users },
     hasPermission('users') && { id: 'roles', label: 'Manage Roles', icon: ShieldCheck },
     hasPermission('users') && { id: 'activity', label: 'User Activity', icon: History },
-    hasPermission('reports') && { id: 'reports', label: 'Reports', icon: FileText },
     { id: 'warranty-email', label: 'Warranty Email', icon: Mail },
+    hasPermission('dash_bannerPhoto') && { id: 'dashboard-photo', label: 'Dashboard Photo', icon: Camera },
     { id: 'profile', label: 'My Profile', icon: User },
   ].filter(Boolean);
 
@@ -41,7 +41,7 @@ export default function SettingsPage({
     <div className="flex flex-col h-full min-h-0">
       {/* Page header */}
       <div className="flex-shrink-0 px-6 pt-6 pb-0">
-        <h1 className="text-xl font-bold text-slate-800 mb-1">Settings</h1>
+        <h1 className="text-2xl font-extrabold tracking-tight text-slate-800 mb-1">Settings</h1>
         <p className="text-sm text-slate-400 mb-4">Manage users, activity logs, reports and your profile</p>
 
         {/* Tab bar */}
@@ -79,16 +79,11 @@ export default function SettingsPage({
           {activeTab === 'activity' && hasPermission('users') && (
             <UserActivityComp hasPermission={hasPermission} />
           )}
-          {activeTab === 'reports' && hasPermission('reports') && (
-            <ReportsComp
-              isAdmin={isAdmin}
-              isAccountant={isAccountant}
-              returns={returns}
-              hasPermission={hasPermission}
-            />
-          )}
           {activeTab === 'warranty-email' && (
             <WarrantyEmailTemplate />
+          )}
+          {activeTab === 'dashboard-photo' && hasPermission('dash_bannerPhoto') && (
+            <DashboardPhotoSettings />
           )}
           {activeTab === 'profile' && (
             <ProfilePageComp

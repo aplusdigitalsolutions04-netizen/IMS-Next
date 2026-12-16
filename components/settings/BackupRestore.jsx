@@ -1,8 +1,9 @@
 "use client";
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { DatabaseBackup, Download, Upload, Loader2, AlertTriangle, CheckCircle2, XCircle } from "lucide-react";
 import Swal from "sweetalert2";
 import { backupService } from "@/lib/services/backupService";
+import api from "@/lib/client/apiClient";
 
 export default function BackupRestore() {
   const [downloading, setDownloading] = useState(false);
@@ -11,10 +12,36 @@ export default function BackupRestore() {
   const [result, setResult] = useState(null);
   const fileInputRef = React.useRef(null);
 
+  // when the last backup was taken + the reminder limit (the Admins also get a notification once a day while it is overdue)
+  const [status, setStatus] = useState(null);
+  const [reminderDays, setReminderDays] = useState("");
+  const [savingDays, setSavingDays] = useState(false);
+  const loadStatus = useCallback(async () => {
+    try {
+      const { data } = await api.get("/admin/backup/status");
+      setStatus(data);
+      setReminderDays(String(data.reminderDays));
+    } catch { /* the page still works without it */ }
+  }, []);
+  useEffect(() => { loadStatus(); }, [loadStatus]);
+  const saveDays = async () => {
+    setSavingDays(true);
+    try {
+      const { data } = await api.put("/admin/backup/status", { reminderDays: Number(reminderDays) });
+      setStatus(data);
+      Swal.fire({ toast: true, position: "top-end", icon: "success", title: "Saved", showConfirmButton: false, timer: 1500 });
+    } catch (err) {
+      Swal.fire("Could not save", err?.response?.data?.message || "Failed to save.", "error");
+    } finally {
+      setSavingDays(false);
+    }
+  };
+
   const handleDownload = async () => {
     setDownloading(true);
     try {
       await backupService.downloadBackup();
+      loadStatus();
     } catch (err) {
       console.error("Backup download failed:", err);
       Swal.fire("Error", err?.response?.data?.message || "Failed to create backup", "error");
@@ -89,6 +116,29 @@ export default function BackupRestore() {
           </p>
         </div>
       </div>
+
+      {/* Last backup + reminder */}
+      {status && (
+        <div className={`rounded-2xl p-5 mb-6 border ${status.overdue ? "bg-amber-50 border-amber-300" : "bg-emerald-50 border-emerald-200"}`}>
+          <div className="flex items-start gap-3 flex-wrap">
+            {status.overdue ? <AlertTriangle className="text-amber-600 shrink-0 mt-0.5" size={22} /> : <CheckCircle2 className="text-emerald-600 shrink-0 mt-0.5" size={22} />}
+            <div className="flex-1 min-w-[240px]">
+              <p className={`font-black ${status.overdue ? "text-amber-800" : "text-emerald-800"}`}>
+                {status.neverBackedUp ? "No backup has been downloaded yet" : status.overdue ? `Backup is overdue: last one was ${status.daysSince} day${status.daysSince === 1 ? "" : "s"} ago` : "Backup is up to date"}
+              </p>
+              <p className="text-sm text-slate-600 mt-0.5">
+                {status.neverBackedUp ? "Download one below and keep it somewhere safe." : <>Last backup: <b>{new Date(status.lastBackupAt).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}</b>{status.lastBackupBy ? <> by <b>{status.lastBackupBy}</b></> : null}.</>}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-sm">
+              <label htmlFor="backup-reminder-days" className="text-slate-600 font-semibold">Remind me after</label>
+              <input id="backup-reminder-days" type="number" min={1} max={365} value={reminderDays} onChange={(e) => setReminderDays(e.target.value)} className="w-20 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white text-center font-bold" />
+              <span className="text-slate-600 font-semibold">days</span>
+              <button onClick={saveDays} disabled={savingDays || String(status.reminderDays) === String(reminderDays)} className="px-3.5 py-1.5 rounded-lg bg-slate-800 text-white font-bold text-xs disabled:opacity-40">{savingDays ? "Saving…" : "Save"}</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Backup */}
       <div className="bg-slate-50 border border-slate-200 rounded-2xl p-6 mb-6">

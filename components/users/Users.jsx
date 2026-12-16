@@ -1,29 +1,57 @@
 "use client";
 import React, { useEffect, useMemo, useState } from "react";
-import Swal from 'sweetalert2';
+import Swal from "sweetalert2";
 import { useRouter } from "next/navigation";
 import {
-  Shield, Users as UsersIcon, UserPlus, Edit3, Trash2, Loader2,
-  Mail, Phone, Check, Eye, Search, Settings2, Key,
-  CheckCircle2, X, ShieldCheck, Building2, Globe, LayoutGrid, Table2,
+  Shield, Users as UsersIcon, UserPlus, Edit3, Trash2, Loader2, Eye, Search, Settings2, Key,
+  CheckCircle2, X, Building2, Globe, ChevronLeft, ChevronRight, ArrowUp, ArrowDown, ChevronsUpDown,
 } from "lucide-react";
 import { printerService } from "@/lib/services/api";
 import {
-  PERMISSIONS_LIST, PERMISSION_GROUPS, EDIT_PERMISSIONS,
-  GROUP_COLORS, roleConfigFor,
+  PERMISSIONS_LIST, PERMISSION_GROUPS, EDIT_PERMISSIONS, GROUP_COLORS,
 } from "./constants";
-import { RoleBadge, Avatar } from "./parts";
+import { RoleBadge, Avatar, StatusChip, STATUS_META, userStatus, formatDate } from "./parts";
+import UserFormPage from "./UserFormPage";
+import { useCanDelete } from "@/lib/client/useCanDelete";
 
-export default function Users({ currentUser }) {
+const PAGE_SIZES = [10, 25, 50, 100];
+const selectCls = "py-2 pl-3 pr-8 text-sm font-semibold text-slate-700 rounded-xl border border-slate-200 bg-white outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 cursor-pointer";
+const swalBase = { confirmButtonColor: "#6366F1", customClass: { popup: "rounded-2xl", confirmButton: "rounded-xl font-semibold" } };
+
+const overrideCounts = (user) => {
+  const a = user.accessOverrides;
+  if (!a) return { plus: 0, minus: 0 };
+  return { plus: a.extra.length + a.extraEdit.length, minus: a.blocked.length + a.blockedEdit.length };
+};
+
+function SortHeader({ label, field, sort, onSort, className = "" }) {
+  const active = sort.field === field;
+  const Icon = !active ? ChevronsUpDown : sort.dir === "asc" ? ArrowUp : ArrowDown;
+  return (
+    <th scope="col" aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : "none"} className={`px-4 py-3 text-left ${className}`}>
+      <button type="button" onClick={() => onSort(field)} className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 uppercase tracking-wider hover:text-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded">
+        {label} <Icon size={12} className={active ? "text-indigo-600" : "text-slate-300"} />
+      </button>
+    </th>
+  );
+}
+
+export default function Users({ currentUser, initialDrawer = null }) {
+  const canDelete = useCanDelete("users");
   const router = useRouter();
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("All");
+  const [statusFilter, setStatusFilter] = useState("All");
   const [viewingUser, setViewingUser] = useState(null);
   const [companies, setCompanies] = useState([]);
-  const [viewMode, setViewMode] = useState("card"); // "card" | "table"
+  const [sort, setSort] = useState({ field: "createdAt", dir: "desc" });
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  // null | { mode: "new" } | { mode: "edit", id }
+  const [drawer, setDrawer] = useState(initialDrawer);
 
   const loadUsers = async () => {
     setLoading(true);
@@ -31,7 +59,7 @@ export default function Users({ currentUser }) {
       const data = await printerService.getUsers();
       setUsers(Array.isArray(data) ? data : []);
     } catch (err) {
-      Swal.fire({ title: "Error", text: err.message || "Failed to load users.", icon: "error", confirmButtonColor: "#6366F1", customClass: { popup: 'rounded-2xl', confirmButton: 'rounded-xl font-semibold' } });
+      Swal.fire({ ...swalBase, title: "Error", text: err.message || "Failed to load users.", icon: "error" });
     } finally {
       setLoading(false);
     }
@@ -39,7 +67,7 @@ export default function Users({ currentUser }) {
 
   useEffect(() => {
     loadUsers();
-    printerService.getCompanies().then((data) => { if (Array.isArray(data)) setCompanies(data); });
+    printerService.getCompanies().then((data) => { if (Array.isArray(data)) setCompanies(data); }).catch(() => {});
   }, []);
 
   const companyNameByGuid = useMemo(() => {
@@ -48,28 +76,51 @@ export default function Users({ currentUser }) {
     return map;
   }, [companies]);
 
-  // Role stats are built from whatever role names actually appear on users —
-  // no fixed list, since roles are entirely admin-defined.
-  const stats = useMemo(() => {
+  // Roles come from whatever names actually appear on users — they are admin-defined.
+  const roleOptions = useMemo(() => {
     const counts = {};
     users.forEach((u) => { counts[u.role] = (counts[u.role] || 0) + 1; });
     return Object.keys(counts)
       .sort((a, b) => (a === "Admin" ? -1 : b === "Admin" ? 1 : a.localeCompare(b)))
-      .map((role) => ({ value: role, label: role, count: counts[role] }));
+      .map((role) => ({ value: role, label: `${role} (${counts[role]})` }));
+  }, [users]);
+
+  const statusCounts = useMemo(() => {
+    const c = { active: 0, pending: 0, nocompany: 0 };
+    users.forEach((u) => { c[userStatus(u)]++; });
+    return c;
   }, [users]);
 
   const filteredUsers = useMemo(() => {
-    const q = search.toLowerCase();
-    return users.filter(u => {
+    const q = search.trim().toLowerCase();
+    const list = users.filter((u) => {
       const matchRole = roleFilter === "All" || u.role === roleFilter;
-      const matchSearch = !q || u.username?.toLowerCase().includes(q) || u.fullName?.toLowerCase().includes(q) || u.email?.toLowerCase().includes(q);
-      return matchRole && matchSearch;
+      const matchStatus = statusFilter === "All" || userStatus(u) === statusFilter;
+      const matchSearch = !q || [u.username, u.fullName, u.email, u.phone].some((v) => v?.toLowerCase().includes(q));
+      return matchRole && matchStatus && matchSearch;
     });
-  }, [users, search, roleFilter]);
+    const dir = sort.dir === "asc" ? 1 : -1;
+    const val = (u) => {
+      if (sort.field === "name") return (u.fullName || u.username || "").toLowerCase();
+      if (sort.field === "role") return (u.role || "").toLowerCase();
+      if (sort.field === "status") return userStatus(u);
+      return u.createdAt ? new Date(u.createdAt).getTime() : 0;
+    };
+    return [...list].sort((a, b) => (val(a) < val(b) ? -dir : val(a) > val(b) ? dir : 0));
+  }, [users, search, roleFilter, statusFilter, sort]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const pageRows = filteredUsers.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const filtersActive = !!search || roleFilter !== "All" || statusFilter !== "All";
+
+  useEffect(() => { setPage(1); }, [search, roleFilter, statusFilter, pageSize]);
+
+  const toggleSort = (field) => setSort((s) => (s.field === field ? { field, dir: s.dir === "asc" ? "desc" : "asc" } : { field, dir: field === "createdAt" ? "desc" : "asc" }));
 
   const handleDelete = async (user) => {
     const result = await Swal.fire({
-      title: "Delete Account?",
+      title: "Delete account?",
       text: `"${user.username}" will be permanently removed.`,
       icon: "warning",
       showCancelButton: true,
@@ -77,258 +128,211 @@ export default function Users({ currentUser }) {
       cancelButtonColor: "#64748b",
       confirmButtonText: "Delete",
       cancelButtonText: "Cancel",
-      customClass: { popup: 'rounded-2xl', confirmButton: 'rounded-xl font-semibold', cancelButton: 'rounded-xl font-semibold' }
+      customClass: { popup: "rounded-2xl", confirmButton: "rounded-xl font-semibold", cancelButton: "rounded-xl font-semibold" },
     });
     if (!result.isConfirmed) return;
     setSubmitting(true);
     try {
       await printerService.deleteUser(user.id);
       await loadUsers();
-      Swal.fire({ title: "Deleted!", text: `"${user.username}" has been removed.`, icon: "success", confirmButtonColor: "#6366F1", customClass: { popup: 'rounded-2xl', confirmButton: 'rounded-xl font-semibold' } });
+      Swal.fire({ ...swalBase, title: "Deleted", text: `"${user.username}" has been removed.`, icon: "success" });
     } catch (err) {
-      Swal.fire({ title: "Error", text: err.message || "Unable to delete user.", icon: "error", confirmButtonColor: "#6366F1", customClass: { popup: 'rounded-2xl', confirmButton: 'rounded-xl font-semibold' } });
+      Swal.fire({ ...swalBase, title: "Error", text: err.message || "Unable to delete user.", icon: "error" });
     } finally {
       setSubmitting(false);
     }
   };
 
-  const editPermCount = (user) => EDIT_PERMISSIONS.filter(ep => user[ep.key]).length;
+  const editPermCount = (user) => EDIT_PERMISSIONS.filter((ep) => user[ep.key]).length;
+  const editingUser = drawer?.mode === "edit" ? users.find((u) => String(u.id) === String(drawer.id)) : null;
+
+  const closeDrawer = () => {
+    setDrawer(null);
+    if (initialDrawer) router.replace("/users");
+  };
+
+  // Esc closes the access-summary drawer
+  useEffect(() => {
+    if (!viewingUser) return undefined;
+    const onKey = (e) => { if (e.key === "Escape") setViewingUser(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [viewingUser]);
+
+  const companyChip = (user) => {
+    if (user.role === "Admin" || user.allCompaniesAccess) {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-bold border border-emerald-200 whitespace-nowrap">
+          <Globe size={11} /> All companies
+        </span>
+      );
+    }
+    const names = (user.companyIds || []).map((id) => companyNameByGuid[id] || "…");
+    if (names.length === 0) return <span className="text-xs text-slate-400">None</span>;
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-50 text-slate-600 text-[11px] font-semibold border border-slate-200 max-w-[200px]" title={names.join(", ")}>
+        <Building2 size={11} className="shrink-0" />
+        <span className="truncate">{names[0]}</span>
+        {names.length > 1 && <span className="font-black text-slate-500">+{names.length - 1}</span>}
+      </span>
+    );
+  };
 
   return (
-    <div className="w-full space-y-6">
-
-      {/* ── Page Header ── */}
-      <div className="bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-900 rounded-3xl p-6 md:p-8 text-white shadow-xl relative overflow-hidden">
-        {/* Decorative circles */}
-        <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-600/10 rounded-full -translate-y-1/2 translate-x-1/4 pointer-events-none" />
-        <div className="absolute bottom-0 left-1/3 w-48 h-48 bg-white/5 rounded-full translate-y-1/2 pointer-events-none" />
-
-        <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-6">
+    <div className="w-full space-y-4">
+      {/* ── Header ── */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm">
+            <UsersIcon size={19} />
+          </div>
           <div>
-            <div className="flex items-center gap-3 mb-2">
-              <div className="w-11 h-11 rounded-2xl bg-white/10 flex items-center justify-center border border-white/15">
-                <UsersIcon size={22} className="text-white" />
-              </div>
-              <div>
-                <h1 className="text-3xl md:text-4xl font-black tracking-tight">Team Management</h1>
-                <p className="text-slate-400 text-sm font-medium mt-0.5">
-                  {users.length} member{users.length !== 1 ? "s" : ""} · Roles, permissions & write access
-                </p>
-              </div>
-            </div>
-          </div>
-          <button
-            onClick={() => router.push("/users/new")}
-            className="flex items-center gap-2.5 px-5 py-3 bg-white text-slate-900 rounded-2xl font-bold text-sm shadow-lg hover:bg-indigo-50 transition-all hover:-translate-y-0.5 active:translate-y-0 shrink-0"
-          >
-            <UserPlus size={17} className="text-indigo-600" />
-            Add Team Member
-          </button>
-        </div>
-      </div>
-
-      {/* ── Role Stats ── */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-        {stats.map((item) => {
-          const cfg = roleConfigFor(item.value);
-          const active = roleFilter === item.value;
-          return (
-            <button
-              key={item.value}
-              onClick={() => setRoleFilter(prev => prev === item.value ? "All" : item.value)}
-              className={`rounded-2xl border p-4 text-left transition-all hover:-translate-y-0.5 hover:shadow-md ${
-                active ? `${cfg.bg} ${cfg.border} shadow-md ring-2 ring-offset-1` : "bg-white border-slate-200/60 shadow-sm"
-              }`}
-            >
-              <div className="flex items-center justify-between mb-3">
-                <span className={`w-8 h-8 rounded-xl flex items-center justify-center text-xs font-black border-2 ${active ? `${cfg.bg} ${cfg.text} ${cfg.border}` : "bg-slate-100 text-slate-500 border-slate-200"}`}>
-                  {item.value.charAt(0)}
-                </span>
-                {active && <Check size={14} className={cfg.text} strokeWidth={3} />}
-              </div>
-              <p className={`text-2xl font-black ${active ? cfg.text : "text-slate-800"}`}>{item.count}</p>
-              <p className={`text-xs font-semibold mt-0.5 ${active ? cfg.text : "text-slate-400"}`}>{item.label}</p>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* ── Directory ── */}
-      <div className="bg-white rounded-3xl border border-slate-200/60 shadow-sm overflow-hidden">
-
-        {/* Toolbar */}
-        <div className="px-6 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center gap-3">
-          <div className="relative flex-1">
-            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              placeholder="Search by name, username, or email…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/10 outline-none transition-all font-medium"
-            />
-          </div>
-          <div className="flex items-center gap-2 text-sm text-slate-500 font-medium shrink-0">
-            <UsersIcon size={15} />
-            <span>{filteredUsers.length} of {users.length} members</span>
-          </div>
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 shrink-0">
-            <button
-              onClick={() => setViewMode("card")}
-              title="Card view"
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                viewMode === "card" ? "bg-white text-indigo-600 shadow-sm" : "text-slate-500 hover:text-slate-700"
-              }`}
-            >
-              <LayoutGrid size={14} /> Cards
-            </button>
-            <button
-              onClick={() => setViewMode("table")}
-              title="Table view"
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                viewMode === "table" ? "bg-white text-indigo-600 shadow-sm" : "text-slate-500 hover:text-slate-700"
-              }`}
-            >
-              <Table2 size={14} /> Table
-            </button>
-          </div>
-        </div>
-
-        {/* User Grid */}
-        {loading ? (
-          <div className="p-16 flex flex-col items-center justify-center gap-3 text-slate-400">
-            <Loader2 size={32} className="animate-spin text-indigo-500" />
-            <p className="font-semibold">Loading directory…</p>
-          </div>
-        ) : filteredUsers.length === 0 ? (
-          <div className="p-16 text-center">
-            <div className="w-20 h-20 bg-slate-50 rounded-full flex items-center justify-center mx-auto mb-4">
-              <UsersIcon size={32} className="text-slate-300" />
-            </div>
-            <h3 className="text-lg font-bold text-slate-700">
-              {search || roleFilter !== "All" ? "No users match your filter" : "No users yet"}
-            </h3>
-            <p className="text-sm text-slate-500 mt-1">
-              {search || roleFilter !== "All" ? "Try clearing the search or filter." : "Click 'Add Team Member' to get started."}
+            <h1 className="text-xl font-extrabold tracking-tight text-slate-900">Users</h1>
+            <p className="text-xs font-medium text-slate-500">
+              {users.length} member{users.length !== 1 ? "s" : ""}
+              {statusCounts.pending > 0 && <> · <span className="text-amber-600 font-bold">{statusCounts.pending} waiting for a role</span></>}
             </p>
           </div>
-        ) : viewMode === "table" ? (
-          <div className="overflow-x-auto">
+        </div>
+        <button
+          type="button"
+          onClick={() => setDrawer({ mode: "new" })}
+          className="flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-900 text-white rounded-xl font-bold text-sm shadow-sm hover:bg-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
+        >
+          <UserPlus size={16} /> Add user
+        </button>
+      </div>
+
+      {statusCounts.pending > 0 && statusFilter !== "pending" && (
+        <div className="flex flex-wrap items-center gap-3 bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 text-sm text-amber-900" role="status">
+          <span className="font-bold">{statusCounts.pending} signup request{statusCounts.pending === 1 ? "" : "s"} waiting for your approval.</span>
+          <span className="text-amber-800/80">Their name, email, phone and message are already filled in. Open one, then only choose the role, companies and access.</span>
+          <button type="button" onClick={() => setStatusFilter("pending")} className="ml-auto px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-bold hover:bg-amber-700">Show requests</button>
+        </div>
+      )}
+
+      {/* ── Directory ── */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        {/* Toolbar */}
+        <div className="px-4 py-3 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center gap-3">
+          <div className="relative flex-1 min-w-0">
+            <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="Search users"
+              placeholder="Search name, username, email or phone…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/10 outline-none transition-all font-medium"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select aria-label="Filter by role" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)} className={selectCls}>
+              <option value="All">All roles</option>
+              {roleOptions.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+            </select>
+            <select aria-label="Filter by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={selectCls}>
+              <option value="All">All statuses</option>
+              {Object.entries(STATUS_META).map(([key, m]) => <option key={key} value={key}>{m.label} ({statusCounts[key]})</option>)}
+            </select>
+            {filtersActive && (
+              <button type="button" onClick={() => { setSearch(""); setRoleFilter("All"); setStatusFilter("All"); }} className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-bold text-indigo-600 hover:underline">
+                <X size={12} /> Clear
+              </button>
+            )}
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="p-16 flex flex-col items-center justify-center gap-3 text-slate-400" role="status">
+            <Loader2 size={30} className="animate-spin text-indigo-500" />
+            <p className="font-semibold text-sm">Loading users…</p>
+          </div>
+        ) : filteredUsers.length === 0 ? (
+          <div className="p-14 text-center">
+            <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center mx-auto mb-3">
+              <UsersIcon size={28} className="text-slate-300" />
+            </div>
+            <h3 className="text-base font-bold text-slate-700">{filtersActive ? "No users match your filters" : "No users yet"}</h3>
+            <p className="text-sm text-slate-500 mt-1">{filtersActive ? "Try clearing the search or filters." : "Click “Add user” to get started."}</p>
+          </div>
+        ) : (
+          <div className="overflow-auto max-h-[calc(100vh-18rem)] min-h-[200px]">
             <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-slate-100 text-left">
-                  <th className="px-6 py-3 text-xs font-bold text-slate-400 uppercase tracking-wider">Member</th>
-                  <th className="px-4 py-3 text-xs font-bold text-slate-400 uppercase tracking-wider">Role</th>
-                  <th className="px-4 py-3 text-xs font-bold text-slate-400 uppercase tracking-wider">Contact</th>
-                  <th className="px-4 py-3 text-xs font-bold text-slate-400 uppercase tracking-wider">Company Access</th>
-                  <th className="px-4 py-3 text-xs font-bold text-slate-400 uppercase tracking-wider">Permissions</th>
-                  <th className="px-4 py-3 text-xs font-bold text-slate-400 uppercase tracking-wider text-right">Actions</th>
+              <thead className="sticky top-0 z-10 bg-slate-50 shadow-[0_1px_0_0_#e2e8f0]">
+                <tr>
+                  <th scope="col" className="px-3 py-3 w-12 text-right text-[11px] font-bold text-slate-500 uppercase tracking-wider">#</th>
+                  <SortHeader label="Member" field="name" sort={sort} onSort={toggleSort} />
+                  <SortHeader label="Role" field="role" sort={sort} onSort={toggleSort} />
+                  <th scope="col" className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider hidden md:table-cell">Companies</th>
+                  <th scope="col" className="px-4 py-3 text-left text-[11px] font-bold text-slate-500 uppercase tracking-wider hidden lg:table-cell">Access</th>
+                  <SortHeader label="Status" field="status" sort={sort} onSort={toggleSort} />
+                  <SortHeader label="Added" field="createdAt" sort={sort} onSort={toggleSort} className="hidden xl:table-cell" />
+                  <th scope="col" className="px-4 py-3 text-right text-[11px] font-bold text-slate-500 uppercase tracking-wider"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
-                {filteredUsers.map((user) => {
+                {pageRows.map((user, ri) => {
                   const isSelf = String(user.id) === String(currentUser?.id);
-                  const modCount = user.role === 'Admin' ? PERMISSIONS_LIST.length : (user.permissions?.length || 0);
-                  const editCount = user.role === 'Admin' ? EDIT_PERMISSIONS.length : editPermCount(user);
-
+                  const isAdmin = user.role === "Admin";
+                  const modCount = isAdmin ? PERMISSIONS_LIST.length : (user.permissions?.length || 0);
+                  const editCount = isAdmin ? EDIT_PERMISSIONS.length : editPermCount(user);
+                  const ov = overrideCounts(user);
+                  const display = user.fullName || user.username;
                   return (
-                    <tr key={user.id} className="border-b border-slate-50 hover:bg-slate-50/60 transition-colors group">
-                      <td className="px-6 py-3.5">
+                    <tr key={user.id} className="border-b border-slate-100 hover:bg-slate-50/70 transition-colors">
+                      <td className="px-3 py-3 text-right text-xs font-bold text-slate-400 tabular-nums align-top pt-4">{(safePage - 1) * pageSize + ri + 1}</td>
+                      <td className="px-4 py-3">
                         <div className="flex items-center gap-3 min-w-0">
-                          <Avatar name={user.fullName || user.username} role={user.role} size="sm" />
+                          <Avatar name={display} role={user.role} size="sm" />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <p className="font-bold text-slate-900 truncate">{user.fullName || user.username}</p>
-                              {isSelf && (
-                                <span className="px-1.5 py-0.5 rounded-full bg-slate-900 text-white text-[9px] font-black uppercase tracking-wider shrink-0">You</span>
-                              )}
+                              <button type="button" onClick={() => setDrawer({ mode: "edit", id: user.id })} className="font-bold text-slate-900 truncate hover:text-indigo-700 hover:underline text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded">
+                                {display}
+                              </button>
+                              {isSelf && <span className="px-1.5 py-0.5 rounded-full bg-slate-900 text-white text-[9px] font-black uppercase tracking-wider shrink-0">You</span>}
+                              {user.userType === "visitor" && <span className="px-1.5 py-0.5 rounded-full bg-sky-100 text-sky-700 border border-sky-200 text-[9px] font-black uppercase tracking-wider shrink-0">Visitor</span>}
                             </div>
-                            {user.fullName && <p className="text-xs text-slate-400 truncate">@{user.username}</p>}
+                            <p className="text-xs text-slate-400 truncate max-w-[240px]">
+                              {user.fullName ? `@${user.username}` : ""}{user.fullName && user.email ? " · " : ""}{user.email || ""}
+                            </p>
+                            {user.phone && userStatus(user) === "pending" && <p className="text-xs text-slate-400 truncate max-w-[240px]">{user.phone}</p>}
+                            {user.signupNote && <p className="text-xs text-amber-700 truncate max-w-[260px]" title={user.signupNote}>“{user.signupNote}”</p>}
                           </div>
                         </div>
                       </td>
-                      <td className="px-4 py-3.5">
-                        <RoleBadge
-                          role={user.role}
-                          label={user.role === "User" && !user.roleId ? "Pending Approval" : user.roleLabel}
-                        />
+                      <td className="px-4 py-3">
+                        <RoleBadge role={user.role} label={!user.roleId && !isAdmin ? "No role" : user.roleLabel} />
                       </td>
-                      <td className="px-4 py-3.5">
-                        <div className="space-y-1">
-                          {user.email && (
-                            <div className="flex items-center gap-1.5 text-xs text-slate-500 min-w-0">
-                              <Mail size={11} className="shrink-0 text-slate-400" />
-                              <span className="truncate max-w-[180px]">{user.email}</span>
-                            </div>
-                          )}
-                          {user.phone && (
-                            <div className="flex items-center gap-1.5 text-xs text-slate-500">
-                              <Phone size={11} className="shrink-0 text-slate-400" />
-                              <span>{user.phone}</span>
-                            </div>
-                          )}
-                          {!user.email && !user.phone && <span className="text-xs text-slate-300">—</span>}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3.5">
-                        {user.allCompaniesAccess ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-bold border border-emerald-200">
-                            <Globe size={11} /> All Companies
-                          </span>
-                        ) : (
-                          <span
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-50 text-slate-600 text-[11px] font-semibold border border-slate-200 max-w-[220px]"
-                            title={(user.companyIds || []).map((id) => companyNameByGuid[id] || id).join(", ")}
-                          >
-                            <Building2 size={11} className="shrink-0" />
-                            <span className="truncate">
-                              {(user.companyIds || []).length === 0
-                                ? "No company access"
-                                : (user.companyIds || []).map((id) => companyNameByGuid[id] || "…").join(", ")}
-                            </span>
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3.5">
-                        {user.role === 'Admin' ? (
-                          <span className="inline-flex items-center gap-1.5 py-1 px-2.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-bold border border-indigo-100">
-                            <Shield size={11} /> Full Access
+                      <td className="px-4 py-3 hidden md:table-cell">{companyChip(user)}</td>
+                      <td className="px-4 py-3 hidden lg:table-cell">
+                        {isAdmin ? (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-bold border border-indigo-100">
+                            <Shield size={11} /> Full access
                           </span>
                         ) : modCount > 0 ? (
-                          <button
-                            onClick={() => setViewingUser(user)}
-                            className="inline-flex items-center gap-1.5 py-1 px-2.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-600 text-xs font-bold border border-slate-200 transition-all"
-                          >
-                            <Eye size={11} />
-                            <span>{modCount} modules</span>
-                            {editCount > 0 && (
-                              <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-black">{editCount} edits</span>
-                            )}
-                            {user.accessOverrides && (user.accessOverrides.extra.length + user.accessOverrides.blocked.length + user.accessOverrides.extraEdit.length + user.accessOverrides.blockedEdit.length) > 0 && (
-                              <span title="Has custom access on top of the role" className="px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-black">
-                                custom +{user.accessOverrides.extra.length + user.accessOverrides.extraEdit.length}/−{user.accessOverrides.blocked.length + user.accessOverrides.blockedEdit.length}
-                              </span>
-                            )}
+                          <button type="button" onClick={() => setViewingUser(user)} className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-600 text-xs font-bold border border-slate-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400">
+                            <Eye size={11} /> {modCount} pages
+                            {editCount > 0 && <span className="px-1.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-black">{editCount} actions</span>}
+                            {(ov.plus + ov.minus) > 0 && <span title="Custom access on top of the role" className="px-1.5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-black">+{ov.plus}/−{ov.minus}</span>}
                           </button>
-                        ) : null}
+                        ) : <span className="text-xs text-slate-400">None</span>}
                       </td>
-                      <td className="px-4 py-3.5">
-                        <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <button
-                            onClick={() => router.push(`/users/edit?id=${user.id}`)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
-                            title="Edit user"
-                          >
-                            <Edit3 size={14} />
+                      <td className="px-4 py-3"><StatusChip status={userStatus(user)} /></td>
+                      <td className="px-4 py-3 hidden xl:table-cell text-xs text-slate-500 whitespace-nowrap">{formatDate(user.createdAt)}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center justify-end gap-1">
+                          <button type="button" onClick={() => setDrawer({ mode: "edit", id: user.id })} aria-label={`Edit ${display}`} title="Edit user"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400">
+                            <Edit3 size={15} />
                           </button>
-                          <button
-                            disabled={isSelf || submitting || user.role === "Admin"}
-                            onClick={() => handleDelete(user)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-30 disabled:pointer-events-none"
-                            title={user.role === "Admin" ? "Admin accounts cannot be deleted" : "Delete user"}
-                          >
-                            <Trash2 size={14} />
-                          </button>
+                          {canDelete && (
+                            <button type="button" disabled={isSelf || submitting || isAdmin} onClick={() => handleDelete(user)} aria-label={`Delete ${display}`}
+                              title={isAdmin ? "Admin accounts cannot be deleted" : isSelf ? "You cannot delete yourself" : "Delete user"}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-30 disabled:pointer-events-none focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400">
+                              <Trash2 size={15} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -337,199 +341,100 @@ export default function Users({ currentUser }) {
               </tbody>
             </table>
           </div>
-        ) : (
-          <div className="p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {filteredUsers.map((user) => {
-              const isSelf = String(user.id) === String(currentUser?.id);
-              const modCount = user.role === 'Admin' ? PERMISSIONS_LIST.length : (user.permissions?.length || 0);
-              const editCount = user.role === 'Admin' ? EDIT_PERMISSIONS.length : editPermCount(user);
-              const cfg = roleConfigFor(user.role);
+        )}
 
-              return (
-                <div
-                  key={user.id}
-                  className="bg-white rounded-2xl border border-slate-200/60 shadow-sm hover:shadow-lg transition-all duration-200 overflow-hidden group flex flex-col"
-                >
-                  {/* Role color bar */}
-                  <div className={`h-1 ${cfg.dot}`} />
-
-                  <div className="p-5 flex flex-col flex-1">
-
-                    {/* Top row: You badge + actions */}
-                    <div className="flex items-center justify-between mb-4 min-h-[24px]">
-                      {isSelf ? (
-                        <span className="px-2 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider">You</span>
-                      ) : <span />}
-                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button
-                          onClick={() => router.push(`/users/edit?id=${user.id}`)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors"
-                          title="Edit user"
-                        >
-                          <Edit3 size={14} />
-                        </button>
-                        <button
-                          disabled={isSelf || submitting || user.role === "Admin"}
-                          onClick={() => handleDelete(user)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-30 disabled:pointer-events-none"
-                          title={user.role === "Admin" ? "Admin accounts cannot be deleted" : "Delete user"}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Avatar — centered */}
-                    <div className="flex justify-center mb-3">
-                      <Avatar name={user.fullName || user.username} role={user.role} size="lg" />
-                    </div>
-
-                    {/* Identity */}
-                    <div className="text-center mb-3">
-                      <h3 className="font-extrabold text-slate-900 text-sm leading-tight">
-                        {user.fullName || user.username}
-                      </h3>
-                      {user.fullName && (
-                        <p className="text-xs text-slate-400 font-medium mt-0.5">@{user.username}</p>
-                      )}
-                      <div className="flex justify-center mt-2">
-                        <RoleBadge
-                          role={user.role}
-                          label={user.role === "User" && !user.roleId ? "Pending Approval" : user.roleLabel}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Contact */}
-                    {(user.email || user.phone) && (
-                      <div className="space-y-1.5 mb-3 px-1">
-                        {user.email && (
-                          <div className="flex items-center gap-1.5 text-xs text-slate-500 min-w-0">
-                            <Mail size={11} className="shrink-0 text-slate-400" />
-                            <span className="truncate">{user.email}</span>
-                          </div>
-                        )}
-                        {user.phone && (
-                          <div className="flex items-center gap-1.5 text-xs text-slate-500">
-                            <Phone size={11} className="shrink-0 text-slate-400" />
-                            <span>{user.phone}</span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Company access */}
-                    <div className="flex justify-center mb-3">
-                      {user.allCompaniesAccess ? (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[11px] font-bold border border-emerald-200">
-                          <Globe size={11} /> All Companies
-                        </span>
-                      ) : (
-                        <span
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-50 text-slate-600 text-[11px] font-semibold border border-slate-200 max-w-full"
-                          title={(user.companyIds || []).map((id) => companyNameByGuid[id] || id).join(", ")}
-                        >
-                          <Building2 size={11} className="shrink-0" />
-                          <span className="truncate">
-                            {(user.companyIds || []).length === 0
-                              ? "No company access"
-                              : (user.companyIds || []).map((id) => companyNameByGuid[id] || "…").join(", ")}
-                          </span>
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex-1" />
-
-                    {/* Permission footer — omitted entirely when there's
-                        nothing to show (role has zero permissions yet) */}
-                    {(user.role === 'Admin' || modCount > 0) && (
-                      <div className="pt-3 mt-3 border-t border-slate-100">
-                        {user.role === 'Admin' ? (
-                          <div className="flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-xl bg-indigo-50 text-indigo-700 text-xs font-bold border border-indigo-100">
-                            <Shield size={12} /> Full Access
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => setViewingUser(user)}
-                            className="w-full flex items-center justify-center gap-2 py-1.5 px-3 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 text-xs font-bold border border-slate-200 transition-all"
-                          >
-                            <Eye size={12} />
-                            <span>{modCount} modules</span>
-                            {editCount > 0 && (
-                              <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-black">{editCount} edits</span>
-                            )}
-                            {user.accessOverrides && (user.accessOverrides.extra.length + user.accessOverrides.blocked.length + user.accessOverrides.extraEdit.length + user.accessOverrides.blockedEdit.length) > 0 && (
-                              <span title="Has custom access on top of the role" className="px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-black">
-                                custom +{user.accessOverrides.extra.length + user.accessOverrides.extraEdit.length}/−{user.accessOverrides.blocked.length + user.accessOverrides.blockedEdit.length}
-                              </span>
-                            )}
-                          </button>
-                        )}
-                      </div>
-                    )}
-
-                  </div>
-                </div>
-              );
-            })}
+        {/* Pagination */}
+        {!loading && filteredUsers.length > 0 && (
+          <div className="px-4 py-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 font-medium">
+            <span>
+              Showing {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, filteredUsers.length)} of {filteredUsers.length}
+              {filteredUsers.length !== users.length && ` (filtered from ${users.length})`}
+            </span>
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-1.5">
+                Rows
+                <select value={pageSize} onChange={(e) => setPageSize(Number(e.target.value))} className="py-1 pl-2 pr-6 text-xs font-semibold rounded-lg border border-slate-200 bg-white outline-none focus:ring-2 focus:ring-indigo-500/20">
+                  {PAGE_SIZES.map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </label>
+              <div className="flex items-center gap-1">
+                <button type="button" onClick={() => setPage(safePage - 1)} disabled={safePage <= 1} aria-label="Previous page" className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none"><ChevronLeft size={14} /></button>
+                <span className="px-2 tabular-nums">Page {safePage} / {pageCount}</span>
+                <button type="button" onClick={() => setPage(safePage + 1)} disabled={safePage >= pageCount} aria-label="Next page" className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 disabled:pointer-events-none"><ChevronRight size={14} /></button>
+              </div>
+            </div>
           </div>
         )}
       </div>
 
+      {/* ── Add / edit drawer ── */}
+      {drawer && (drawer.mode === "new" || editingUser) && (
+        <UserFormPage
+          key={drawer.mode === "edit" ? drawer.id : "new"}
+          currentUser={currentUser}
+          editUser={editingUser}
+          onClose={closeDrawer}
+          onSaved={async () => { closeDrawer(); await loadUsers(); }}
+        />
+      )}
+      {drawer?.mode === "edit" && !editingUser && !loading && (
+        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/40">
+          <div className="bg-white rounded-2xl p-6 max-w-sm text-center shadow-xl">
+            <p className="font-bold text-slate-800">User not found</p>
+            <p className="text-sm text-slate-500 mt-1">This account may have been deleted.</p>
+            <button type="button" onClick={closeDrawer} className="mt-4 px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold">Back to users</button>
+          </div>
+        </div>
+      )}
 
-      {/* ── Permission View Modal ── */}
+      {/* ── Access summary drawer ── */}
       {viewingUser && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
-          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg overflow-hidden border border-slate-100 flex flex-col max-h-[85vh]">
+        <div className="fixed inset-0 z-[200] bg-slate-900/40 backdrop-blur-sm" onMouseDown={(e) => { if (e.target === e.currentTarget) setViewingUser(null); }}>
+          <div role="dialog" aria-modal="true" aria-labelledby="access-title" className="max-w-lg bg-white flex flex-col">
+            <div className="flex items-center justify-between gap-3 px-5 py-3 shrink-0">
+              <h3 id="access-title" className="text-base font-extrabold">What {viewingUser.fullName || viewingUser.username} can do</h3>
+              <button type="button" onClick={() => setViewingUser(null)} aria-label="Close" className="p-1.5 rounded-lg"><X size={16} /></button>
+            </div>
 
-            <div className="px-6 py-5 border-b border-slate-100 bg-slate-50/60 shrink-0">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-4">
-                  <Avatar name={viewingUser.fullName || viewingUser.username} role={viewingUser.role} size="lg" />
-                  <div>
-                    <h3 className="text-lg font-extrabold text-slate-900">{viewingUser.username}</h3>
-                    {viewingUser.fullName && <p className="text-sm text-slate-500">{viewingUser.fullName}</p>}
-                    <div className="mt-1"><RoleBadge role={viewingUser.role} size="default" /></div>
-                  </div>
-                </div>
-                <button onClick={() => setViewingUser(null)} className="p-2 rounded-xl hover:bg-slate-200 text-slate-500 transition-colors">
-                  <X size={18} />
-                </button>
+            <div className="px-5 py-4 flex items-center gap-4 border-b border-slate-100 shrink-0">
+              <Avatar name={viewingUser.fullName || viewingUser.username} role={viewingUser.role} size="lg" />
+              <div className="min-w-0">
+                <p className="font-extrabold text-slate-900 truncate">{viewingUser.fullName || viewingUser.username}</p>
+                <p className="text-xs text-slate-500 truncate">@{viewingUser.username}</p>
+                <div className="mt-1"><RoleBadge role={viewingUser.role} label={viewingUser.roleLabel} size="default" /></div>
               </div>
             </div>
 
             <div className="grid grid-cols-2 divide-x divide-slate-100 border-b border-slate-100 shrink-0">
               <div className="px-6 py-3 text-center">
                 <p className="text-2xl font-black text-indigo-600">{viewingUser.permissions?.length || 0}</p>
-                <p className="text-xs font-semibold text-slate-400">Module Access</p>
+                <p className="text-xs font-semibold text-slate-400">Pages</p>
               </div>
               <div className="px-6 py-3 text-center">
                 <p className="text-2xl font-black text-amber-600">{editPermCount(viewingUser)}</p>
-                <p className="text-xs font-semibold text-slate-400">Write Permissions</p>
+                <p className="text-xs font-semibold text-slate-400">Actions (create / edit / delete)</p>
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+            <div className="flex-1 p-5 space-y-5">
               {(viewingUser.permissions?.length || 0) > 0 && (
                 <div>
-                  <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-2">
-                    <Key size={12} /> Feature Access
-                  </h4>
+                  <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-2"><Key size={12} /> Pages they can open</h4>
                   <div className="space-y-4">
-                    {PERMISSION_GROUPS.map(group => {
+                    {PERMISSION_GROUPS.map((group) => {
                       const gc = GROUP_COLORS[group.color];
-                      const assigned = group.permissions.filter(id => viewingUser.permissions?.includes(id));
+                      const assigned = group.permissions.filter((id) => viewingUser.permissions?.includes(id));
                       if (!assigned.length) return null;
                       return (
                         <div key={group.name}>
                           <div className="flex items-center gap-1.5 mb-2">
                             <group.icon size={12} className={gc.icon} />
                             <span className={`text-[11px] font-bold uppercase tracking-wider ${gc.text}`}>{group.name}</span>
+                            <span className="text-[11px] text-slate-400 font-semibold">{assigned.length}/{group.permissions.length}</span>
                           </div>
                           <div className="flex flex-wrap gap-1.5">
-                            {assigned.map(pId => {
-                              const p = PERMISSIONS_LIST.find(perm => perm.id === pId);
+                            {assigned.map((pId) => {
+                              const p = PERMISSIONS_LIST.find((perm) => perm.id === pId);
                               return (
                                 <span key={pId} className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border ${gc.bg} ${gc.text} ${gc.border}`}>
                                   <CheckCircle2 size={11} /> {p?.label}
@@ -546,11 +451,9 @@ export default function Users({ currentUser }) {
 
               {editPermCount(viewingUser) > 0 && (
                 <div>
-                  <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-2">
-                    <Settings2 size={12} /> Write Permissions
-                  </h4>
+                  <h4 className="text-xs font-black text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-2"><Settings2 size={12} /> Actions they can do</h4>
                   <div className="flex flex-wrap gap-1.5">
-                    {EDIT_PERMISSIONS.filter(ep => viewingUser[ep.key]).map(ep => (
+                    {EDIT_PERMISSIONS.filter((ep) => viewingUser[ep.key]).map((ep) => (
                       <span key={ep.key} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border bg-amber-50 text-amber-700 border-amber-200">
                         <ep.icon size={11} /> {ep.label}
                       </span>
@@ -567,25 +470,16 @@ export default function Users({ currentUser }) {
               )}
             </div>
 
-            <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/60 flex items-center justify-between shrink-0">
-              <button
-                onClick={() => { const u = viewingUser; setViewingUser(null); router.push(`/users/edit?id=${u.id}`); }}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-sm font-semibold hover:bg-indigo-100 transition-all"
-              >
-                <Edit3 size={14} /> Edit Permissions
+            <div className="sticky bottom-0 px-5 py-3 border-t border-slate-100 bg-white flex items-center justify-between shrink-0">
+              <button type="button" onClick={() => { const u = viewingUser; setViewingUser(null); setDrawer({ mode: "edit", id: u.id }); }}
+                className="flex items-center gap-2 px-4 py-2 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-sm font-semibold hover:bg-indigo-100">
+                <Edit3 size={14} /> Edit user
               </button>
-              <button
-                onClick={() => setViewingUser(null)}
-                className="px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold hover:bg-slate-800 transition-all"
-              >
-                Close
-              </button>
+              <button type="button" onClick={() => setViewingUser(null)} className="px-5 py-2 rounded-xl bg-slate-900 text-white text-sm font-bold hover:bg-slate-800">Close</button>
             </div>
           </div>
         </div>
       )}
-
     </div>
   );
 }
-

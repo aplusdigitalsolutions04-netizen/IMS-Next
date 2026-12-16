@@ -6,6 +6,8 @@ import { authorizeReturns } from "@/lib/returnsAuth";
 import { recordSerialMovement } from "@/lib/helpers";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { broadcastRealtimeEvent } from "@/lib/realtimeEvents";
+import { recordOrderEvent } from "@/lib/orderEvents";
+import { NEWEST_SERIAL_ORDER_SQL } from "@/lib/serialRules";
 
 export const GET = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
@@ -60,6 +62,7 @@ export const POST = withErrorHandling(async (request) => {
 
   const conn = await mysqlPool.getConnection();
   let response;
+  let returnedOrderGuid = null;
   try {
     await conn.beginTransaction();
 
@@ -68,7 +71,8 @@ export const POST = withErrorHandling(async (request) => {
               itv.variantName as modelName
        FROM inventorystockinserial s
        LEFT JOIN inventoryitemvariant itv ON s.itemVariantId=itv.itemVariantId AND itv.companyGuid=?
-       WHERE UPPER(s.serialNumber)=? AND s.isDeleted=0 AND s.companyGuid=? FOR UPDATE`,
+       WHERE UPPER(s.serialNumber)=? AND s.isDeleted=0 AND s.companyGuid=?
+       ORDER BY ${NEWEST_SERIAL_ORDER_SQL} FOR UPDATE`,
       [cid, trimmed.toUpperCase(), cid]
     );
     if (!serialCheck.length) { await conn.rollback(); throw new ApiError(404, `Serial number "${trimmed}" not found`); }
@@ -141,6 +145,7 @@ export const POST = withErrorHandling(async (request) => {
       const [itemCheck] = await conn.query("SELECT orderGuid FROM order_items WHERE guid=? AND companyGuid=?", [dispatch.guid, cid]);
       if (itemCheck.length) {
         const orderGuid = itemCheck[0].orderGuid;
+        returnedOrderGuid = orderGuid;
         const [total] = await conn.query("SELECT COUNT(*) as total FROM order_items WHERE orderGuid=? AND companyGuid=?", [orderGuid, cid]);
         const [returned] = await conn.query("SELECT COUNT(DISTINCT serialNumberGuid) as total FROM returns WHERE dispatchGuid IN (SELECT guid FROM order_items WHERE orderGuid=? AND companyGuid=?) AND isDeleted=0 AND companyGuid=?", [orderGuid, cid, cid]);
         const newOrderStatus = returned[0].total >= total[0].total ? "Returned" : "Partially Returned";
@@ -161,6 +166,10 @@ export const POST = withErrorHandling(async (request) => {
     conn.release();
   }
 
+  if (returnedOrderGuid) {
+    recordOrderEvent({ companyGuid: cid, orderGuid: returnedOrderGuid, actor: returnedBy || user.username, type: "returned", title: "Item returned",
+      detail: `Serial ${response.serialValue} · ${response.condition}${response.reason ? ` · ${response.reason}` : ""}` });
+  }
   broadcastRealtimeEvent(cid, "returns");
   broadcastRealtimeEvent(cid, "serials");
   broadcastRealtimeEvent(cid, "dispatches");

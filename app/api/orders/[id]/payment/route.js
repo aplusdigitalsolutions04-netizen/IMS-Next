@@ -3,6 +3,8 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, authorizeOrdersRequest, requireAuth, requireCompany, ApiError } from "@/lib/auth";
 import { safeDate } from "@/lib/helpers";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
+import { recordOrderEvent } from "@/lib/orderEvents";
+import { ensurePaymentDateNullable } from "@/lib/paymentDate";
 
 export const PUT = withErrorHandling(async (request, { params }) => {
   const user = await authenticateRequest(request);
@@ -17,6 +19,8 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   if (!Number.isFinite(numAmount) || numAmount < 0) throw new ApiError(400, "Invalid payment amount.");
   if (!Number.isFinite(numDeduction) || numDeduction < 0) throw new ApiError(400, "Invalid settlement deduction amount.");
 
+  if (!safeDate(paymentDate)) await ensurePaymentDateNullable(); // the received date is optional
+  let orderGuidForEvent = null;
   const conn = await mysqlPool.getConnection();
   try {
     await conn.beginTransaction();
@@ -36,6 +40,7 @@ export const PUT = withErrorHandling(async (request, { params }) => {
       );
       const [itemRows] = await conn.query("SELECT orderGuid FROM order_items WHERE guid=? AND companyGuid=?", [id, user.companyId]);
       if (itemRows.length) {
+        orderGuidForEvent = itemRows[0].orderGuid;
         await conn.query("UPDATE orders SET status=? WHERE guid=? AND companyGuid=?", [status || "Completed", itemRows[0].orderGuid, user.companyId]);
         await conn.query("UPDATE order_logistics SET logisticsStatus=CASE WHEN logisticsStatus!='Delivered' THEN 'Delivered' ELSE logisticsStatus END WHERE orderGuid=? AND companyGuid=?", [itemRows[0].orderGuid, user.companyId]);
       }
@@ -47,5 +52,9 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   } finally {
     conn.release();
   }
+  recordOrderEvent({
+    companyGuid: user.companyId, orderGuid: orderGuidForEvent, actor: user.username || user.fullName, type: "payment_recorded",
+    title: "Payment recorded", detail: `₹${numAmount}${utrId ? ` · UTR ${utrId}` : ""}${paymentType ? ` · ${paymentType}` : ""}`,
+  });
   return NextResponse.json({ message: "Payment recorded and order completed." });
 });

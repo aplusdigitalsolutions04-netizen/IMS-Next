@@ -30,7 +30,7 @@ export const POST = withErrorHandling(async (request) => {
       return {
         matchValues: cl.matchValues,
         label: c0.organisation || c0.department || c0.buyerGstin || c0.contractNumber,
-        sample: Object.fromEntries(fields.map((f) => [f, c0[f] || ""])),
+        sample: Object.fromEntries(fields.map((f) => [f, f === "buyerPincode" ? fieldValue(c0, f) : c0[f] || ""])),
         contracts: cl.contracts.map((c) => ({ guid: c.guid, contractNumber: c.contractNumber, companyName: names.get(c.companyGuid) || "", generatedDate: c.generatedDate })),
       };
     })

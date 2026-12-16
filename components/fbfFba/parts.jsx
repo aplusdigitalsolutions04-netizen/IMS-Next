@@ -151,7 +151,7 @@ export function SummaryTile({ icon, label, value, tone = "indigo" }) {
   );
 }
 
-export function Modal({ title, onClose, children, size = 'md', closeOnEscape = true }) {
+export function Modal({ title, onClose, children, size = 'md', closeOnEscape = true, bare = false }) {
   useEffect(() => {
     const handleKeyDown = (event) => {
       if (closeOnEscape && event.key === 'Escape') onClose();
@@ -171,6 +171,7 @@ export function Modal({ title, onClose, children, size = 'md', closeOnEscape = t
     sm: 'max-w-md',
     md: 'max-w-3xl',
     lg: 'max-w-5xl',
+    wide: 'max-w-4xl',
     xl: 'max-w-7xl'
   }[size] || 'max-w-3xl';
 
@@ -187,7 +188,7 @@ export function Modal({ title, onClose, children, size = 'md', closeOnEscape = t
         aria-label={title}
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4">
+        {!bare && <div className="flex items-center justify-between border-b border-slate-200 bg-white px-5 py-4">
           <div>
             <h2 className="text-lg font-bold text-slate-900">{title}</h2>
             <p className="text-xs font-medium text-slate-500">Manage stock without leaving this screen.</p>
@@ -199,8 +200,13 @@ export function Modal({ title, onClose, children, size = 'md', closeOnEscape = t
           >
             <X size={18} />
           </button>
-        </div>
-        <div className="overflow-y-auto p-5">{children}</div>
+        </div>}
+        {bare
+          ? <div className="relative overflow-y-auto">
+              <button onClick={onClose} type="button" aria-label="Close" className="absolute right-3 top-3 z-10 rounded-lg bg-white/20 p-1.5 text-white transition hover:bg-white/30"><X size={18} /></button>
+              {children}
+            </div>
+          : <div className="overflow-y-auto p-5">{children}</div>}
       </div>
     </div>
   );

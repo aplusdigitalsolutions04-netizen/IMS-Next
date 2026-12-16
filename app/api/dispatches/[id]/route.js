@@ -1,16 +1,20 @@
 import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
-import { authenticateRequest, authorizeDispatchRequest, ApiError } from "@/lib/auth";
+import { authenticateRequest, authorizeDispatchRequest, requireOrderDataView, ApiError } from "@/lib/auth";
 import { mapDispatchRow } from "@/lib/helpers";
 import { updateDispatchItem } from "@/lib/dispatchHelpers";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { ensureCarePackColumn, ensureOrderItemsCarePackColumns } from "@/lib/carePackMigration";
 import { ensureDeliveredDateColumn } from "@/lib/orderLogisticsMigration";
+import { ensureOrderRemarksColumns } from "@/lib/orderRemarks";
 
 export const GET = withErrorHandling(async (request, { params }) => {
   const user = await authenticateRequest(request);
   authorizeDispatchRequest(user, "GET", null);
+  // one order's full details (customer, address, prices): order-handling roles, plus Returns / Damaged which look an order up by id
+  requireOrderDataView(user, { extra: ["returns", "damage"] });
   await ensureDeliveredDateColumn();
+  await ensureOrderRemarksColumns();
   const { id: guid } = await params;
 
   if (guid.startsWith("SO-")) {
@@ -60,7 +64,7 @@ export const GET = withErrorHandling(async (request, { params }) => {
         o.paymentAuthorityEmail,
         o.shippingAddress, o.address, o.buyerAddress, o.gstNumber, o.contactNumber, o.altContactNumber, o.invoiceNumber,
         o.invoiceDate, o.warrantyStartDate, o.invoiceFilename, o.ewayBillNumber, o.ewayBillFilename, o.gemBillUploaded, o.freightCharges,
-        o.packagingCost, o.commission, o.orderVerified, oi.remarks AS remarks, o.remarks AS orderRemarks, o.cancellationReason as cancelReason,
+        o.packagingCost, o.commission, o.orderVerified, oi.remarks AS remarks, o.remarks AS orderRemarks, o.billingRemarks, o.dispatchRemarks, o.cancellationReason as cancelReason,
         o.cancelledBy, o.cancelledAt, o.isDeleted, o.rowColor, o.tags,
         ol.courierPartner, ol.trackingId, ol.logisticsStatus, ol.logisticsDispatchDate, ol.podFilename, ol.lastDeliveryDate, ol.deliveredDate,
         ins.installationRequired, ins.installationStatus, ins.technicianName, ins.technicianContact,
@@ -80,7 +84,7 @@ export const GET = withErrorHandling(async (request, { params }) => {
         SELECT p1.dispatchGuid, p1.paymentDate, p1.amount, p1.utrId
         FROM payments p1
         INNER JOIN (SELECT dispatchGuid, MAX(paymentDate) AS maxDate FROM payments GROUP BY dispatchGuid) p2
-        ON p1.dispatchGuid = p2.dispatchGuid AND p1.paymentDate = p2.maxDate
+        ON p1.dispatchGuid = p2.dispatchGuid AND p1.paymentDate <=> p2.maxDate
     ) p ON oi.guid = p.dispatchGuid
     WHERE oi.guid = ? AND o.companyGuid = ?
   `, [guid, user.companyId]);

@@ -74,7 +74,7 @@ export default function ClientMaster({ currentUser }) {
         <div className="border-b border-slate-100 bg-white px-5 py-5">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
             <div>
-              <h1 className="text-2xl font-black tracking-tight text-slate-950">Client Master</h1>
+              <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">Client Master</h1>
               <p className="mt-1 text-sm font-medium text-slate-500">Manage clients/buyers so New Dispatch can auto-fill their details.</p>
             </div>
             <button
@@ -115,6 +115,7 @@ export default function ClientMaster({ currentUser }) {
             <table className="min-w-full divide-y divide-slate-200">
               <thead className="bg-slate-50">
                 <tr>
+                  <th className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500 w-12">#</th>
                   <th className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Client Name</th>
                   <th className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">GST Number</th>
                   <th className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Contact No.</th>
@@ -123,8 +124,9 @@ export default function ClientMaster({ currentUser }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 bg-white">
-                {filteredClients.map((client) => (
+                {filteredClients.map((client, rowIdx) => (
                   <tr key={client.guid} className="transition hover:bg-slate-50">
+                    <td className="px-4 py-3 text-xs font-bold text-slate-400 tabular-nums">{rowIdx + 1}</td>
                     <td className="whitespace-nowrap px-6 py-4">
                       <span className="inline-flex items-center gap-2 text-sm font-bold text-slate-900">
                         <Users size={16} className="text-indigo-500" />
@@ -150,9 +152,11 @@ export default function ClientMaster({ currentUser }) {
                         <button onClick={() => openModal(client)} disabled={!canManage} className="rounded-lg p-1.5 text-indigo-600 transition hover:bg-indigo-50 disabled:opacity-50" title="Edit">
                           <Edit2 size={18} />
                         </button>
+                        {canDelete && (
                         <button onClick={() => handleDelete(client)} disabled={!canDelete} className="rounded-lg p-1.5 text-rose-600 transition hover:bg-rose-50 disabled:opacity-50" title="Delete">
                           <Trash2 size={18} />
                         </button>
+                        )}
                       </div>
                     </td>
                   </tr>

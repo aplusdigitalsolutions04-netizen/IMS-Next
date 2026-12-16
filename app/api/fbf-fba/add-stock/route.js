@@ -6,6 +6,7 @@ import { authorizeFbfFba, resolveModelId } from "@/lib/fbfFbaAuth";
 import { recordSerialMovement } from "@/lib/helpers";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { validateBody } from "@/lib/validate";
+import { HOLDING_SQL } from "@/lib/serialRules";
 import { broadcastRealtimeEvent } from "@/lib/realtimeEvents";
 
 // Only covers shape/type safety for fields the business-logic checks further
@@ -95,7 +96,8 @@ export const POST = withErrorHandling(async (request) => {
       // directly instead of re-querying it per serial — that redundant
       // per-serial SELECT was fetching data this same query already had.
       const [matchedSerials] = await connection.query(
-        "SELECT guid, serialNumber as value FROM inventorystockinserial WHERE serialNumber IN (?) AND itemVariantId = ? AND isDeleted = 0 AND companyGuid = ? FOR UPDATE",
+        // only the row that still holds the number - an older, already-sold row of the same serial must not be touched
+        `SELECT guid, serialNumber as value FROM inventorystockinserial WHERE serialNumber IN (?) AND itemVariantId = ? AND isDeleted = 0 AND companyGuid = ? AND ${HOLDING_SQL} FOR UPDATE`,
         [serialNumbers, safeModelId, user.companyId]
       );
       if (matchedSerials.length !== serialNumbers.length) {
@@ -108,7 +110,7 @@ export const POST = withErrorHandling(async (request) => {
       // the same model has been sent to more than one warehouse under the
       // same FBF/FBA type.
       await connection.query(
-        "UPDATE inventorystockinserial SET serialStatus = ?, fbfFbaType = ?, warehouseGuid = ? WHERE serialNumber IN (?) AND itemVariantId = ? AND companyGuid = ?",
+        `UPDATE inventorystockinserial SET serialStatus = ?, fbfFbaType = ?, warehouseGuid = ? WHERE serialNumber IN (?) AND itemVariantId = ? AND companyGuid = ? AND isDeleted = 0 AND ${HOLDING_SQL}`,
         [type, type, warehouseGuid || null, serialNumbers, safeModelId, user.companyId]
       );
 

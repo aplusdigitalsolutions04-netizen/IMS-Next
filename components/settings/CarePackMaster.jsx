@@ -3,9 +3,15 @@ import React, { useEffect, useState } from "react";
 import { ShieldCheck, Plus, Loader2, Trash2, ToggleLeft, ToggleRight, Pencil, X, Check } from "lucide-react";
 import Swal from "sweetalert2";
 import { carePackService } from "@/lib/services/carePackService";
+import ListSearchBox, { matchesSearch } from "../common/ListSearchBox";
+import Pagination from "../common/Pagination";
+import { usePaged } from "@/lib/client/usePaged";
+import { useCanDelete } from "@/lib/client/useCanDelete";
 
 export default function CarePackMaster() {
+  const canDelete = useCanDelete("carePackMaster");
   const [options, setOptions] = useState([]);
+  const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [newName, setNewName] = useState("");
   const [adding, setAdding] = useState(false);
@@ -91,6 +97,8 @@ export default function CarePackMaster() {
     }
   };
 
+  const pg = usePaged(options.filter((o) => matchesSearch(search, o.name)), { resetKey: search });
+
   return (
     <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-6">
       <div className="flex items-center gap-4 mb-8">
@@ -131,8 +139,13 @@ export default function CarePackMaster() {
         <div className="text-center py-10 text-slate-400 text-sm">No Care Pack options added yet.</div>
       ) : (
         <div className="space-y-2">
-          {options.map((o) => (
+          <ListSearchBox value={search} onChange={setSearch} placeholder="Search Care Pack options..." />
+          {!options.some((o) => matchesSearch(search, o.name)) && (
+            <div className="text-center py-10 text-slate-400 text-sm">No Care Pack options match your search.</div>
+          )}
+          {pg.rows.map((o, i) => (
             <div key={o.guid} className={`relative flex items-center gap-3 px-4 py-3 rounded-xl border ${o.isActive ? "border-slate-200 bg-white" : "border-slate-100 bg-slate-50 opacity-60"}`}>
+              <span className="w-7 shrink-0 text-right text-xs font-bold text-slate-400 tabular-nums" aria-label="Row number">{pg.offset + i + 1}</span>
               {editingId === o.guid ? (
                 <div className="flex-1 flex items-center gap-2">
                   <input
@@ -165,12 +178,15 @@ export default function CarePackMaster() {
                 >
                   {o.isActive ? <ToggleRight size={18} /> : <ToggleLeft size={18} />}
                 </button>
+                {canDelete && (
                 <button onClick={() => handleDelete(o)} disabled={busyId === o.guid} className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors" title="Delete">
                   <Trash2 size={14} />
                 </button>
+                )}
               </div>
             </div>
           ))}
+          <div className="mt-3 rounded-xl border border-slate-200 overflow-hidden"><Pagination currentPage={pg.page} pageSize={pg.pageSize} totalRecords={pg.total} onPageChange={pg.setPage} onPageSizeChange={pg.setPageSize} /></div>
         </div>
       )}
     </div>

@@ -4,6 +4,7 @@ import { authenticateRequest, authorizeOrdersRequest, requireCompany, ApiError }
 import { withErrorHandling } from "@/lib/apiResponse";
 import { broadcastRealtimeEvent } from "@/lib/realtimeEvents";
 import { createNotification } from "@/lib/notifications";
+import { recordOrderEvent } from "@/lib/orderEvents";
 
 // Marks a still-Draft order as ready for Billing's Draft tab to pick up —
 // deliberately opt-in (see app/api/orders/draft/route.js's comment on why
@@ -23,6 +24,7 @@ export const POST = withErrorHandling(async (request, { params }) => {
   if (result.affectedRows === 0) throw new ApiError(404, "Draft order not found.");
 
   broadcastRealtimeEvent(user.companyId, "orders");
+  recordOrderEvent({ companyGuid: user.companyId, orderGuid: orderId, actor: user.username || user.fullName, type: "sent_to_billing", title: "Draft sent to Billing" });
 
   const [[order]] = await mysqlPool.query("SELECT orderid FROM orders WHERE guid=?", [orderId]);
   await createNotification(mysqlPool, {

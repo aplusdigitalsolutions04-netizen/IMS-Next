@@ -3,6 +3,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import Swal from "sweetalert2";
 import { X, Plus, Loader2, Trash2, Edit2, ListPlus, Check } from "lucide-react";
 import { legacyApi } from "@/lib/client/http";
+import { useCanDelete } from "@/lib/client/useCanDelete";
 
 /**
  * Manage the specification fields (dropdown or free-text) that this category
@@ -11,6 +12,7 @@ import { legacyApi } from "@/lib/client/http";
  * backed by dropdown_master / dropdown_option.
  */
 export default function CategorySpecificationModal({ category, onClose }) {
+  const canDelete = useCanDelete("category");
   const [specs, setSpecs] = useState([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -252,6 +254,7 @@ export default function CategorySpecificationModal({ category, onClose }) {
                       >
                         <Edit2 size={15} />
                       </button>
+                      {canDelete && (
                       <button
                         onClick={() => handleDeleteSpec(spec)}
                         title="Delete"
@@ -259,6 +262,7 @@ export default function CategorySpecificationModal({ category, onClose }) {
                       >
                         <Trash2 size={15} />
                       </button>
+                      )}
                     </div>
                   </div>
 
@@ -303,9 +307,11 @@ export default function CategorySpecificationModal({ category, onClose }) {
                               <button onClick={() => handleEditOption(option)} className="text-indigo-500 hover:text-indigo-700 p-0.5">
                                 <Edit2 size={11} />
                               </button>
+                              {canDelete && (
                               <button onClick={() => handleDeleteOption(option)} className="text-red-500 hover:text-red-700 p-0.5">
                                 <Trash2 size={11} />
                               </button>
+                              )}
                             </span>
                           ))}
                         </div>

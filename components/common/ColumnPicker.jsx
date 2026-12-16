@@ -4,10 +4,9 @@ import { Columns3, X } from "lucide-react";
 
 // Generic "which columns should this table show" picker — pass the full
 // column list, the currently-visible Set (of column keys), and toggle/
-// select-all/clear-all callbacks. Selection lives in the caller's own state
-// (not persisted here), same as components/contracts/ContractsList.jsx's
-// original inline version this was extracted from.
-export default function ColumnPicker({ columns, visibleCols, onToggle, onSelectAll, onClearAll }) {
+// select-all/clear-all callbacks. Selection lives in the caller's own state; callers keep it across visits with
+// usePersistedColumns (lib/client/usePersistedColumns.js) and pass onReset to offer "Reset to default".
+export default function ColumnPicker({ columns, visibleCols, onToggle, onSelectAll, onClearAll, onReset }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="shrink-0">
@@ -33,6 +32,8 @@ export default function ColumnPicker({ columns, visibleCols, onToggle, onSelectA
               <button onClick={onSelectAll} className="text-indigo-600 hover:text-indigo-800">Select All</button>
               <span className="text-slate-300">|</span>
               <button onClick={onClearAll} className="text-rose-500 hover:text-rose-700">Clear All</button>
+              {onReset && (<><span className="text-slate-300">|</span><button onClick={onReset} className="text-slate-600 hover:text-slate-900" title="Back to the columns this table shows by default">Reset to default</button></>)}
+              {onReset && <span className="ml-auto font-medium text-slate-400">Your choice is remembered until you reset it.</span>}
             </div>
             <div className="p-4 overflow-y-auto grid grid-cols-1 sm:grid-cols-3 gap-1">
               {columns.map((col) => (

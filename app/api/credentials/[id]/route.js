@@ -48,7 +48,7 @@ export const PUT = withErrorHandling(async (request, { params }) => {
 
   await mysqlPool.query(
     `UPDATE credentials SET title = ?, username = ?, passwordEnc = ?, url = ?, category = ?, notes = ?, customFields = ?,
-       updatedBy = ?, passwordChangedAt = ?, passwordChangedBy = ? WHERE guid = ?`,
+       updatedBy = ?, passwordChangedAt = ?, passwordChangedBy = ?, isRestricted = ? WHERE guid = ?`,
     [
       title,
       body.username !== undefined ? (body.username?.trim() || null) : current.username,
@@ -57,7 +57,9 @@ export const PUT = withErrorHandling(async (request, { params }) => {
       body.category !== undefined ? (body.category || null) : current.category,
       body.notes !== undefined ? (body.notes || null) : current.notes,
       body.customFields !== undefined ? JSON.stringify(buildStoredCustomFields(body.customFields, current.customFields)) : (typeof current.customFields === "string" ? current.customFields : JSON.stringify(current.customFields || [])),
-      user.id, passwordChangedAt, passwordChangedBy, id,
+      user.id, passwordChangedAt, passwordChangedBy,
+      body.isRestricted !== undefined ? (body.isRestricted ? 1 : 0) : (current.isRestricted ? 1 : 0),
+      id,
     ]
   );
 

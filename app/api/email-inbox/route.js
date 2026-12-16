@@ -25,11 +25,19 @@ export const GET = withErrorHandling(async (request) => {
     params.push(user.id, String(user.id));
   }
 
+  // Each company sees its own mailbox mail. A mail saved without a company takes the company of the mailbox it came from, and a
+  // mailbox that belongs to no company is for every company. An Admin can look at every company with ?all=1.
+  const wantAll = searchParams.get("all") === "1" && isSuperUser(normalizeRole(user.role));
+  if (!wantAll && user.companyId) {
+    clause += " AND (COALESCE(m.companyGuid, a.companyGuid) = ? OR COALESCE(m.companyGuid, a.companyGuid) IS NULL)";
+    params.push(user.companyId);
+  }
+
   const [rows] = await mysqlPool.query(
     `SELECT m.*, a.accountName, c.name as companyName
      FROM email_messages m
      LEFT JOIN email_accounts a ON m.emailAccountGuid = a.guid
-     LEFT JOIN companies c ON m.companyGuid = c.guid
+     LEFT JOIN companies c ON COALESCE(m.companyGuid, a.companyGuid) = c.guid
      WHERE 1=1 ${clause}
      ORDER BY m.receivedAt DESC
      LIMIT 200`,

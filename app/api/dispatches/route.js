@@ -1,21 +1,32 @@
 import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
-import { authenticateRequest, authorizeDispatchRequest, requireCompany, resolveScopedCompanyGuid } from "@/lib/auth";
+import { authenticateRequest, authorizeDispatchRequest, authorizeMasterDelete, requireCompany, resolveScopedCompanyGuid, requireOrderDataView, ApiError } from "@/lib/auth";
+import { isOrderDeletableStatus } from "@/lib/orderDeleteRules";
 import { mapDispatchRow, safeStr, safeDate, normalizeBusinessStatus, normalizeLogisticsStatus, toBit } from "@/lib/helpers";
 import { createDispatchInline, createNonSerializedDispatchInline, updateDispatchItem, notifyPendingGemUploads } from "@/lib/dispatchHelpers";
 import { createNotification } from "@/lib/notifications";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { broadcastRealtimeEvent } from "@/lib/realtimeEvents";
+import { recordOrderEvent } from "@/lib/orderEvents";
+import { releaseNonSerializedBatch } from "@/lib/nonSerializedBatchHelpers";
+import { createMailTasksForDispatch } from "@/lib/orderMailTasks";
 import { ensureCarePackColumn, ensureOrderItemsCarePackColumns } from "@/lib/carePackMigration";
 import { ensureDeliveredDateColumn } from "@/lib/orderLogisticsMigration";
+import { ensureInstallationExtras } from "@/lib/installationExtras";
+import { ensureOrderRemarksColumns } from "@/lib/orderRemarks";
 
 export const GET = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   requireCompany(user);
   authorizeDispatchRequest(user, "GET", null);
+  // the full list (every order with customer data) needs an order-handling permission; the Dashboard's own
+  // company filter (?companyGuid=...) is let through for "dashboard" holders
+  requireOrderDataView(user, { companyView: !!new URL(request.url).searchParams.get("companyGuid") });
   await ensureDeliveredDateColumn();
+  await ensureOrderRemarksColumns();
   await ensureCarePackColumn();
   await ensureOrderItemsCarePackColumns();
+  await ensureInstallationExtras();
 
   notifyPendingGemUploads(mysqlPool);
 
@@ -38,11 +49,12 @@ export const GET = withErrorHandling(async (request) => {
         o.paymentAuthorityEmail,
         o.shippingAddress, o.address, o.buyerAddress, o.gstNumber, o.contactNumber, o.altContactNumber, o.invoiceNumber,
         o.invoiceDate, o.warrantyStartDate, o.invoiceFilename, o.ewayBillNumber, o.ewayBillFilename, o.gemBillUploaded, o.freightCharges,
-        o.packagingCost, o.commission, o.orderVerified, oi.remarks AS remarks, o.remarks AS orderRemarks, o.cancellationReason as cancelReason,
+        o.packagingCost, o.commission, o.orderVerified, oi.remarks AS remarks, o.remarks AS orderRemarks, o.billingRemarks, o.dispatchRemarks, o.cancellationReason as cancelReason,
         o.cancelledBy, o.cancelledAt, o.isDeleted, o.rowColor, o.tags, o.draftSentToBilling,
         ol.courierPartner, ol.trackingId, ol.logisticsStatus, ol.logisticsDispatchDate, ol.podFilename, ol.lastDeliveryDate, ol.deliveredDate,
         ins.installationRequired, ins.installationStatus, ins.technicianName, ins.technicianContact,
         ins.installationCharges, ins.installationRemarks, ins.scheduledDate, ins.installationDate,
+        ins.installationIncluded, ins.installationExtras, ins.installationReport,
         s.serialNumber as serialValue, s.landingPrice, s.carePack as originalCarePack,
         COALESCE(fbiv.variantName, niv.variantName) as modelName, COALESCE(fbbm.brandName, nbm.brandName) as companyName,
         p.paymentDate as paymentReceivedDate, p.amount as paymentReceivedAmount, p.utrId
@@ -67,7 +79,7 @@ export const GET = withErrorHandling(async (request) => {
         SELECT p1.dispatchGuid, p1.paymentDate, p1.amount, p1.utrId
         FROM payments p1
         INNER JOIN (SELECT dispatchGuid, MAX(paymentDate) AS maxDate FROM payments WHERE 1=1 ${c("payments")} GROUP BY dispatchGuid) p2
-        ON p1.dispatchGuid = p2.dispatchGuid AND p1.paymentDate = p2.maxDate ${c("p1")}
+        ON p1.dispatchGuid = p2.dispatchGuid AND p1.paymentDate <=> p2.maxDate ${c("p1")}
     ) p ON oi.guid = p.dispatchGuid
     WHERE ${companyGuid ? "oi.companyGuid = ? AND" : ""} (? = 1 OR o.isDeleted = 0) ${companyGuid ? "AND o.companyGuid = ?" : ""}
     ORDER BY o.dispatchDate DESC
@@ -193,6 +205,8 @@ export const POST = withErrorHandling(async (request) => {
     console.error("Error sending new order notification:", notifErr);
   }
 
+  recordOrderEvent({ companyGuid: user.companyId, orderGuid: orderGuidForUpdate, actor: bodyUser || user.username, type: "order_created", title: "Order created", detail: [firmName, finalStatus].filter(Boolean).join(" · ") || null });
+  if (trackingId) createMailTasksForDispatch({ companyGuid: user.companyId, orderGuid: orderGuidForUpdate, actor: bodyUser || user.username }).catch((err) => console.error("[mail tasks]", err.message));
   broadcastRealtimeEvent(user.companyId, "dispatches");
   return NextResponse.json({ message: "Dispatched successfully", dispatchGuid, orderGuid: orderGuidForUpdate }, { status: 201 });
 });
@@ -225,15 +239,46 @@ export const PUT = withErrorHandling(async (request) => {
   return NextResponse.json({ message: "Bulk update completed", results });
 });
 
+// "Delete order" (Order Processing): the same removal as below, but only for a whole order that is still in Order Processing.
+// Every item of each order must be in the list, the order must not have reached Billing or Dispatch, and it must have no courier shipment.
+async function assertOrdersDeletable(companyGuid, idArray) {
+  const ids = idArray.filter(Boolean);
+  if (!ids.length) throw new ApiError(400, "No order selected.");
+  const [rows] = await mysqlPool.query(
+    `SELECT oi.guid, oi.orderGuid, o.status, o.orderid, ol.trackingId, ol.logisticsStatus
+     FROM order_items oi JOIN orders o ON o.guid = oi.orderGuid
+     LEFT JOIN order_logistics ol ON ol.orderGuid = o.guid AND ol.companyGuid = o.companyGuid
+     WHERE oi.guid IN (?) AND oi.companyGuid = ?`, [ids, companyGuid]);
+  if (rows.length !== ids.length) throw new ApiError(404, "Some of these order items were not found.");
+  const byOrder = new Map();
+  for (const r of rows) byOrder.set(r.orderGuid, [...(byOrder.get(r.orderGuid) || []), r]);
+  for (const [orderGuid, items] of byOrder) {
+    const o = items[0];
+    if (!isOrderDeletableStatus(o.status) || o.trackingId || o.logisticsStatus) {
+      throw new ApiError(409, `Order ${o.orderid || ""} is in "${o.status}" (or already has a shipment), so it can no longer be deleted. An order can be deleted only while it is in Order Processing, before Billing and Dispatch.`.replace("  ", " "));
+    }
+    const [[{ total }]] = await mysqlPool.query("SELECT COUNT(*) AS total FROM order_items WHERE orderGuid = ? AND companyGuid = ?", [orderGuid, companyGuid]);
+    if (Number(total) !== items.length) throw new ApiError(400, "Select every item of the order to delete it.");
+  }
+}
+
 export const DELETE = withErrorHandling(async (request) => {
   const body = await parseJsonBody(request);
   const user = await authenticateRequest(request);
   requireCompany(user);
-  authorizeDispatchRequest(user, "DELETE", body);
+  const isOrderDelete = body.deleteOrder === true;
+  if (isOrderDelete) authorizeMasterDelete(user, "orders", "You do not have permission to delete orders.");
+  else authorizeDispatchRequest(user, "DELETE", body);
 
-  const { ids, reason, cancelledBy, clearCharges } = body;
+  const { ids, cancelledBy, clearCharges } = body;
+  const reason = isOrderDelete ? `Deleted: ${String(body.reason || "").trim() || "No reason"}` : body.reason;
   const idArray = Array.isArray(ids) ? ids : [ids];
+  if (isOrderDelete) {
+    if (!String(body.reason || "").trim()) throw new ApiError(400, "Write the reason for deleting this order.");
+    await assertOrdersDeletable(user.companyId, idArray);
+  }
   const results = { success: [], failed: [], errors: {} };
+  const cancelledOrders = [];
   const actor = cancelledBy || user?.username || "Unknown";
   const deleteReason = reason || "No reason";
 
@@ -243,7 +288,7 @@ export const DELETE = withErrorHandling(async (request) => {
     const conn = await mysqlPool.getConnection();
     try {
       const [[item]] = await conn.query(
-        "SELECT oi.guid, oi.orderGuid, oi.serialNumberGuid, s.serialNumber as serialValue, o.platform, o.orderid FROM order_items oi LEFT JOIN inventorystockinserial s ON oi.serialNumberGuid=s.guid AND s.companyGuid=? LEFT JOIN orders o ON oi.orderGuid=o.guid AND o.companyGuid=? WHERE oi.guid=? AND oi.companyGuid=? LIMIT 1",
+        "SELECT oi.guid, oi.orderGuid, oi.serialNumberGuid, oi.itemVariantId, oi.quantity, s.serialNumber as serialValue, o.platform, o.orderid FROM order_items oi LEFT JOIN inventorystockinserial s ON oi.serialNumberGuid=s.guid AND s.companyGuid=? LEFT JOIN orders o ON oi.orderGuid=o.guid AND o.companyGuid=? WHERE oi.guid=? AND oi.companyGuid=? LIMIT 1",
         [user.companyId, user.companyId, id, user.companyId]
       );
       if (!item) {
@@ -256,6 +301,20 @@ export const DELETE = withErrorHandling(async (request) => {
 
       if (item.serialNumberGuid) {
         await conn.query("UPDATE inventorystockinserial SET serialStatus='Available' WHERE guid=? AND companyGuid=?", [item.serialNumberGuid, user.companyId]);
+      }
+
+      // A non-serialized item (stationery / consumables) has no serial to free: its quantity goes back into stock, a combo item gives back
+      // its parts, and the price batches it took from are refilled (the reverse of what booking / adding it did).
+      if (!item.serialNumberGuid && item.itemVariantId) {
+        const qty = Math.max(0, Math.floor(Number(item.quantity) || 0));
+        if (qty > 0) {
+          const [combo] = await conn.query("SELECT childVariantId, quantity FROM inventorycombomapping WHERE parentVariantId = ? AND isDeleted = 0", [item.itemVariantId]);
+          const targets = combo.length > 0 ? combo.map((c) => ({ id: c.childVariantId, qty: c.quantity * qty })) : [{ id: item.itemVariantId, qty }];
+          for (const t of targets) {
+            await conn.query("UPDATE inventoryvariantstock SET availablePCS = availablePCS + ? WHERE itemVariantId = ?", [t.qty, t.id]);
+            await releaseNonSerializedBatch(conn, t.id, t.qty);
+          }
+        }
       }
 
       await conn.query("DELETE FROM payments WHERE dispatchGuid=? AND companyGuid=?", [id, user.companyId]);
@@ -280,6 +339,7 @@ export const DELETE = withErrorHandling(async (request) => {
           `UPDATE orders SET isDeleted=1, status='Order Cancelled', cancellationReason=?, cancelledBy=?, cancelledAt=NOW()${chargesClause} WHERE guid=? AND companyGuid=?`,
           [deleteReason, actor, item.orderGuid, user.companyId]
         );
+        cancelledOrders.push(item.orderGuid);
       }
 
       await conn.commit();
@@ -291,6 +351,9 @@ export const DELETE = withErrorHandling(async (request) => {
     } finally {
       conn.release();
     }
+  }
+  for (const orderGuid of cancelledOrders) {
+    recordOrderEvent({ companyGuid: user.companyId, orderGuid, actor, type: "cancelled", title: isOrderDelete ? "Order deleted" : "Order cancelled", detail: deleteReason });
   }
   if (results.success.length > 0) broadcastRealtimeEvent(user.companyId, "dispatches");
   return NextResponse.json({ message: "Deletion completed", results });

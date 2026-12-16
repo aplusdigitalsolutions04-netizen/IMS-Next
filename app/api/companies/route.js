@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { mysqlPool } from "@/lib/db";
-import { authenticateRequest, authorizeMasterWrite, hasAllCompaniesAccess, isSuperUser, ApiError } from "@/lib/auth";
+import { authenticateRequest, requireAuth, authorizeMasterWrite, hasAllCompaniesAccess, isSuperUser, ApiError } from "@/lib/auth";
 import { normalizeRole, parseAllowedPlatforms, parseJsonArray } from "@/lib/helpers";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { ensureCompanyAdditionalGstColumn } from "@/lib/companiesMigration";
+import { ensureChallanSchema, COMPANY_CHALLAN_FIELDS } from "@/lib/challanMigration";
 import { ensureCompanyDueBillColumn } from "@/lib/stockInDueMigration";
 import { normGstin } from "@/lib/companyMatch";
 
@@ -15,8 +16,10 @@ export const GET = withErrorHandling(async (request) => {
   // access to (same membership check as switch-company), not every company
   // in the system — only Admin/allCompaniesAccess users see all of them.
   const user = await authenticateRequest(request);
+  requireAuth(user); // no token used to crash below with a 500 (user.id of null); it is a 401
   await ensureCompanyAdditionalGstColumn();
   await ensureCompanyDueBillColumn();
+  await ensureChallanSchema();
 
   const [rows] = hasAllCompaniesAccess(user)
     ? await mysqlPool.query("SELECT * FROM companies ORDER BY name ASC")
@@ -39,8 +42,10 @@ export const POST = withErrorHandling(async (request) => {
   authorizeMasterWrite(user, "companyMaster", { isCreate: true, denyMessage: "You do not have permission to add companies." });
   await ensureCompanyAdditionalGstColumn();
   await ensureCompanyDueBillColumn();
+  await ensureChallanSchema();
 
-  const { name, gstNumber, allowedPlatforms, additionalGstNumbers, isActive, dueBillEnabled } = await parseJsonBody(request);
+  const body = await parseJsonBody(request);
+  const { name, gstNumber, allowedPlatforms, additionalGstNumbers, isActive, dueBillEnabled } = body;
   if (!name) throw new ApiError(400, "Company name is required.");
 
   const platformsJson = allowedPlatforms && allowedPlatforms.length > 0 ? JSON.stringify(allowedPlatforms) : null;
@@ -67,6 +72,12 @@ export const POST = withErrorHandling(async (request) => {
       "INSERT INTO user_companies (userGuid, companyGuid, isDefault) VALUES (?, ?, 0)",
       [user.id, guid]
     );
+  }
+
+  // Challan letterhead (address, PAN, bank, terms ...) - see Company Master > Challan details
+  const profile = COMPANY_CHALLAN_FIELDS.filter((f) => body[f] !== undefined && body[f] !== "" && body[f] !== null);
+  if (profile.length) {
+    await mysqlPool.query(`UPDATE companies SET ${profile.map((f) => `${f} = ?`).join(", ")} WHERE guid = ?`, [...profile.map((f) => body[f]), guid]);
   }
 
   return NextResponse.json({ message: "Company created successfully.", guid });

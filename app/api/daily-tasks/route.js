@@ -12,7 +12,7 @@ import {
 
 const SELECT_COLS = `d.guid, d.userGuid, DATE_FORMAT(d.taskDate, '%Y-%m-%d') AS taskDate, d.task, d.status, d.customValues,
             d.screenshotFilename, d.screenshotAt, d.createdAt, d.updatedAt`;
-const withValues = (r) => ({ ...r, customValues: parseCustomValues(r.customValues) });
+const withValues = (r) => ({ ...r, carried: !!r.carried, customValues: parseCustomValues(r.customValues) });
 
 // Status uses the same admin-editable master (with colors) as Tasks, so the
 // list a user picks from is returned here too — a Daily Tasks user doesn't
@@ -33,12 +33,20 @@ export const GET = withErrorHandling(async (request) => {
   let userFilter = user.id;
   if (viewAll) userFilter = sp.get("userId") && sp.get("userId") !== "all" ? sp.get("userId") : null;
 
-  const params = [user.companyId, from, to];
-  let where = "d.isDeleted = 0 AND d.companyGuid <=> ? AND d.taskDate BETWEEN ? AND ?";
+  // Carry view: a task that is not finished keeps showing on every later day until it is Done. Its own date (the day it
+  // started) is never changed. Only a range that reaches today carries, so a past day's list stays a true history.
+  const allStatuses = await getTaskStatuses();
+  const doneValues = allStatuses.filter((s) => s.isTerminal).map((s) => s.value);
+  const carry = to >= todayYmd() && doneValues.length > 0;
+
+  const params = [from, user.companyId, from, to];
+  let where = "d.isDeleted = 0 AND d.companyGuid <=> ? AND (d.taskDate BETWEEN ? AND ?";
+  if (carry) { where += ` OR (d.taskDate < ? AND d.status NOT IN (${doneValues.map(() => "?").join(",")}))`; params.push(from, ...doneValues); }
+  where += ")";
   if (userFilter) { where += " AND d.userGuid = ?"; params.push(userFilter); }
 
   const [rows] = await mysqlPool.query(
-    `SELECT ${SELECT_COLS}, COALESCE(NULLIF(u.fullName, ''), u.username) AS userName
+    `SELECT ${SELECT_COLS}, (d.taskDate < ?) AS carried, COALESCE(NULLIF(u.fullName, ''), u.username) AS userName
      FROM daily_tasks d LEFT JOIN users u ON u.userid = d.userGuid
      WHERE ${where}
      ORDER BY userName ASC, d.taskDate DESC, d.createdAt ASC`,

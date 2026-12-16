@@ -24,7 +24,8 @@ export const POST = withErrorHandling(async (request, { params }) => {
     throw new ApiError(403, "You can only add screenshots to your own tasks.");
   }
 
-  const file = (await request.formData()).get("file");
+  const form = await request.formData();
+  const file = form.get("file");
   if (!file || typeof file.arrayBuffer !== "function") throw new ApiError(400, "No screenshot uploaded.");
   const raw = Buffer.from(await file.arrayBuffer());
   if (raw.length > 15 * 1024 * 1024) throw new ApiError(413, "Screenshot too large (max 15 MB).");
@@ -49,9 +50,26 @@ export const POST = withErrorHandling(async (request, { params }) => {
     console.error("[daily-tasks] screenshot upload failed:", err);
     throw new ApiError(500, `Could not save the screenshot (${err?.message || "storage error"}). Check the Google Drive connection in Settings.`);
   }
-  if (row.screenshotFilename) await deleteUploadedFile(row.screenshotFilename);
-  await mysqlPool.query("UPDATE daily_tasks SET screenshotFilename = ?, screenshotAt = NOW() WHERE guid = ?", [saved.filename, id]);
+
+  // The picture shows every task on the page, so it is attached to all of them (only the owner's own tasks, or any task for an admin).
+  let alsoIds = [];
+  try { alsoIds = JSON.parse(String(form.get("ids") || "[]")); } catch { /* only the clicked task */ }
+  alsoIds = [...new Set([id, ...(Array.isArray(alsoIds) ? alsoIds.map(String) : [])])].slice(0, 500);
+  const isAdmin = isSuperUser(normalizeRole(user.role));
+  const [targets] = await mysqlPool.query(
+    `SELECT guid, screenshotFilename FROM daily_tasks WHERE guid IN (?) AND isDeleted = 0 AND companyGuid <=> ?${isAdmin ? "" : " AND userGuid = ?"}`,
+    isAdmin ? [alsoIds, user.companyId] : [alsoIds, user.companyId, user.id]
+  );
+  const targetIds = targets.map((t) => t.guid);
+  if (!targetIds.includes(id)) targetIds.push(id);
+  const oldFiles = [...new Set(targets.map((t) => t.screenshotFilename).filter((f) => f && f !== saved.filename))];
+  await mysqlPool.query("UPDATE daily_tasks SET screenshotFilename = ?, screenshotAt = NOW() WHERE guid IN (?)", [saved.filename, targetIds]);
+  // an older picture is deleted from storage only when no task uses it any more
+  for (const f of oldFiles) {
+    const [[left]] = await mysqlPool.query("SELECT COUNT(*) AS n FROM daily_tasks WHERE screenshotFilename = ? AND isDeleted = 0", [f]);
+    if (!left.n) await deleteUploadedFile(f);
+  }
 
   const [[updated]] = await mysqlPool.query("SELECT screenshotFilename, screenshotAt FROM daily_tasks WHERE guid = ?", [id]);
-  return NextResponse.json({ data: updated });
+  return NextResponse.json({ data: { ...updated, appliedTo: targetIds } });
 });

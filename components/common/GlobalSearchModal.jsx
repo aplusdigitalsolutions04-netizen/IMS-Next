@@ -2,8 +2,129 @@
 
 import { X, CheckCircle2, AlertOctagon, Truck, XCircle, RotateCcw, ShoppingCart } from "lucide-react";
 import { format } from "date-fns";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import api from "@/lib/client/apiClient";
 import { useAppData } from "@/lib/client/AppDataContext";
+import { useCompany } from "@/lib/client/CompanyContext";
+
+const dmy = (d) => (d ? format(new Date(d), "dd MMM yyyy") : "-");
+const money = (n) => (n == null ? null : `₹${Number(n).toLocaleString("en-IN")}`);
+
+// What happened to a serial: orders, returns and C-S transfers, newest first.
+function HistoryTable({ history }) {
+  if (!history || history.length === 0) return null;
+  return (
+            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+              <p className="border-b border-slate-100 bg-slate-50 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-slate-500">What happened to this serial</p>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="text-[10px] uppercase tracking-wide text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2 font-bold">Date</th>
+                      <th className="px-3 py-2 font-bold">Type</th>
+                      <th className="px-3 py-2 font-bold">Reference</th>
+                      <th className="px-3 py-2 font-bold">From &rarr; To</th>
+                      <th className="px-3 py-2 font-bold">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {history.map((h, i) => (
+                      <tr key={i} className="align-top">
+                        <td className="whitespace-nowrap px-3 py-2 text-slate-600">{h.at ? format(new Date(h.at), "dd MMM yyyy") : "-"}</td>
+                        <td className="whitespace-nowrap px-3 py-2">
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${h.kind === "transfer" ? "bg-violet-100 text-violet-700" : h.kind === "return" ? "bg-amber-100 text-amber-700" : "bg-blue-100 text-blue-700"}`}>{h.type}</span>
+                        </td>
+                        <td className="px-3 py-2 font-mono font-bold text-slate-800">{h.ref || "-"}</td>
+                        <td className="px-3 py-2 text-slate-600">
+                          {h.from || h.to ? <>{h.from ? <span className="font-semibold text-slate-700">{h.from}</span> : null}{h.from && h.to ? <span className="px-1 text-slate-400">&rarr;</span> : null}{h.to ? <span className={h.from ? "font-semibold text-slate-700" : ""}>{h.to}</span> : null}</> : "-"}
+                          {h.note ? <span className="mt-0.5 block text-[11px] text-slate-400">{h.note}</span> : null}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 font-semibold text-slate-700">{h.status || "-"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+  );
+}
+
+function Fact({ label, value, wide }) {
+  if (value === undefined || value === null || value === "" || value === "-") return null;
+  return (
+    <div className={`rounded-lg bg-slate-50 px-2.5 py-2 ${wide ? "col-span-2 sm:col-span-3" : ""}`}>
+      <p className="text-[9px] font-bold uppercase tracking-wider text-slate-400">{label}</p>
+      <p className="break-words text-xs font-semibold text-slate-700">{value}</p>
+    </div>
+  );
+}
+
+// A search hit in another company, with everything about it (the order's facts and items, or the serial's facts and history).
+function OtherCompanyHit({ m, onSwitch, busy }) {
+  return (
+    <div className="space-y-3 rounded-xl border border-slate-200 p-3.5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[10px] font-black uppercase tracking-wide text-indigo-600">{m.companyName || "Company"} &middot; {m.kind === "serial" ? "Serial" : "Order"}</p>
+          <p className="truncate font-mono text-sm font-bold text-slate-800">{m.title}</p>
+        </div>
+        <button disabled={busy} onClick={() => onSwitch(m)} className="shrink-0 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50">Switch to this company</button>
+      </div>
+
+      {m.kind === "order" ? (
+        <>
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+            <Fact label="Platform" value={m.platform} />
+            <Fact label="Status" value={m.status} />
+            <Fact label="Order date" value={m.orderDate ? dmy(m.orderDate) : ""} />
+            <Fact label="Customer" value={m.customer} />
+            <Fact label="Contact" value={m.contact} />
+            <Fact label="GST" value={m.gst} />
+            <Fact label="Invoice no." value={m.invoiceNumber} />
+            <Fact label="Invoice date" value={m.invoiceDate ? dmy(m.invoiceDate) : ""} />
+            <Fact label="Dispatched" value={m.dispatchDate ? dmy(m.dispatchDate) : ""} />
+            <Fact label="Courier" value={[m.courier, m.trackingId].filter(Boolean).join(" · ")} />
+            <Fact label="Logistics" value={m.logisticsStatus} />
+            <Fact label="Delivered" value={m.deliveredDate ? dmy(m.deliveredDate) : ""} />
+            <Fact label="Delivery address" value={m.address} wide />
+          </div>
+          {m.lines?.length > 0 && (
+            <div className="overflow-hidden rounded-lg border border-slate-200">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-400">
+                  <tr><th className="px-3 py-1.5 font-bold">Item</th><th className="px-3 py-1.5 font-bold">Serial</th><th className="px-3 py-1.5 text-right font-bold">Qty</th><th className="px-3 py-1.5 font-bold">Status</th>{m.lines.some((l) => l.price != null) && <th className="px-3 py-1.5 text-right font-bold">Price</th>}</tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {m.lines.map((l, i) => (
+                    <tr key={i}>
+                      <td className="px-3 py-1.5 font-semibold text-slate-700">{l.model || "-"}</td>
+                      <td className="px-3 py-1.5 font-mono text-slate-600">{l.serial || "-"}</td>
+                      <td className="px-3 py-1.5 text-right">{l.quantity}</td>
+                      <td className="px-3 py-1.5 text-slate-600">{l.status || "-"}</td>
+                      {m.lines.some((x) => x.price != null) && <td className="px-3 py-1.5 text-right font-semibold">{money(l.price) || "-"}</td>}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+            <Fact label="Model" value={m.model} wide />
+            <Fact label="Status" value={m.status} />
+            <Fact label="Godown" value={m.godown} />
+            <Fact label="Stocked on" value={m.stockedOn ? dmy(m.stockedOn) : ""} />
+            <Fact label="Landing price" value={money(m.landingPrice)} />
+          </div>
+          <HistoryTable history={m.history} />
+        </>
+      )}
+    </div>
+  );
+}
 
 // Global serial/order lookup result modal — always mounted in app/(app)/layout.jsx
 // so the top-bar search works the same on every page, not just the dashboard.
@@ -11,7 +132,48 @@ export default function GlobalSearchModal({ showFinancials }) {
   const router = useRouter();
   const { searchResult, showSearchModal, clearGlobalSearch } = useAppData();
 
+  const { switchCompany, isSwitchingCompany } = useCompany();
+
+  // What happened to the serial (orders, returns, C-S transfers): a serial that is "Dispatched" by a company transfer has no order, so
+  // without this the card showed nothing about where it went.
+  const [history, setHistory] = useState([]);
+  const serialShown = searchResult?.serial || "";
+  useEffect(() => {
+    if (!serialShown) { setHistory([]); return undefined; }
+    let alive = true;
+    api.get("/search/serial-history", { params: { serial: serialShown } }).then((r) => { if (alive) setHistory(r.data?.history || []); }).catch(() => { if (alive) setHistory([]); });
+    return () => { alive = false; };
+  }, [serialShown]);
+
   if (!showSearchModal || !searchResult) return null;
+
+  // Found in another company: the company has to be switched to before its data can be opened. The page the person lands on after the
+  // switch (it reloads) is the order / serial, so the address is set first.
+  if (searchResult.type === "global") {
+    const goTo = async (m) => {
+      const path = m.kind === "order" ? `/orderTracking?focus=${encodeURIComponent(m.title)}` : "/";
+      window.history.replaceState(null, "", path);
+      clearGlobalSearch();
+      await switchCompany(m.companyGuid);
+    };
+    return (
+      <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+        <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden max-h-[92vh] overflow-y-auto">
+          <div className="bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 p-4 flex items-start justify-between">
+            <div>
+              <p className="text-[10px] font-semibold text-indigo-200 uppercase tracking-wider mb-0.5">Found in another company</p>
+              <h3 className="text-lg font-extrabold text-white">&ldquo;{searchResult.query}&rdquo;</h3>
+            </div>
+            <button onClick={clearGlobalSearch} className="p-1.5 bg-white/10 hover:bg-white/20 rounded-lg"><X size={16} className="text-white" /></button>
+          </div>
+          <div className="p-4 space-y-2.5">
+            <p className="text-xs text-slate-500">Nothing matched in the company you are in, but it exists in {searchResult.matches.length === 1 ? "this company" : "these companies"}:</p>
+            {searchResult.matches.map((m, i) => <OtherCompanyHit key={i} m={m} onSwitch={goTo} busy={isSwitchingCompany} />)}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const onOpenOrderDetails = (orderId) => {
     if (orderId === null || orderId === undefined || String(orderId).trim() === "") return;
@@ -170,6 +332,8 @@ export default function GlobalSearchModal({ showFinancials }) {
               )}
             </div>
           )}
+
+          <HistoryTable history={history} />
 
           {searchResult.status === "Dispatched" && searchResult.dispatch && (
             <div className="bg-blue-50 p-4 rounded-xl border border-blue-200 relative">

@@ -5,6 +5,7 @@ import { authenticateRequest, requireCompany } from "@/lib/auth";
 import { authorizeSerials } from "@/lib/serialsAuth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { broadcastRealtimeEvent } from "@/lib/realtimeEvents";
+import { HOLDING_SQL, ensureSerialCreatorColumn, stampSerialCreator } from "@/lib/serialRules";
 
 export const POST = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
@@ -14,9 +15,10 @@ export const POST = withErrorHandling(async (request) => {
   const { serials } = await parseJsonBody(request);
   const results = { success: [], failed: [] };
 
+  await ensureSerialCreatorColumn();
   const values = serials.map((s) => s.value?.trim()).filter(Boolean);
   const [existing] = values.length
-    ? await mysqlPool.query("SELECT serialNumber FROM inventorystockinserial WHERE serialNumber IN (?) AND isDeleted=0 AND companyGuid=?", [values, user.companyId])
+    ? await mysqlPool.query(`SELECT serialNumber FROM inventorystockinserial WHERE serialNumber IN (?) AND isDeleted=0 AND companyGuid=? AND ${HOLDING_SQL}`, [values, user.companyId])
     : [[]];
   const existingSet = new Set(existing.map((r) => r.serialNumber));
 
@@ -40,6 +42,7 @@ export const POST = withErrorHandling(async (request) => {
         "INSERT INTO inventorystockinserial (serialId,guid,companyGuid,itemVariantId,godownGuid,serialNumber,landingPrice,landingPriceReason,serialStatus,isUsed,isDeleted,createdAt) VALUES (?,?,?,?,?,?,?,?,'Available',0,0,NOW())",
         [serialGuid, serialGuid, user.companyId, serial.modelId, serial.godownGuid || serial.warehouseGuid || null, trimmed, serial.landingPrice || 0, reasonValue]
       );
+      await stampSerialCreator(null, [serialGuid], user);
       existingSet.add(trimmed);
       results.success.push({ id: serialGuid, value: trimmed });
     } catch (e) {

@@ -3,6 +3,7 @@ import React, { useEffect, useState, useCallback } from "react";
 import { ShieldHalf, Loader2, Save, RotateCcw, RefreshCw } from "lucide-react";
 import Swal from "sweetalert2";
 import { rateLimitService } from "@/lib/services/rateLimitService";
+import Pagination from "@/components/common/Pagination";
 
 const msToLabel = (ms) => {
   if (ms % 3600000 === 0) return `${ms / 3600000} hour(s)`;
@@ -216,14 +217,7 @@ export default function RateLimitSettings() {
       </div>
 
       {buckets.length > 0 && (
-        <div className="flex items-center justify-between mt-3 text-xs text-slate-500">
-          <span>Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, buckets.length)} of {buckets.length}</span>
-          <div className="flex items-center gap-2">
-            <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={safePage <= 1} className="px-3 py-1.5 font-bold rounded-lg border border-slate-200 disabled:opacity-40 hover:bg-slate-50">Prev</button>
-            <span className="font-bold text-slate-600">Page {safePage} of {totalPages}</span>
-            <button onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={safePage >= totalPages} className="px-3 py-1.5 font-bold rounded-lg border border-slate-200 disabled:opacity-40 hover:bg-slate-50">Next</button>
-          </div>
-        </div>
+        <Pagination currentPage={safePage} pageSize={PAGE_SIZE} totalRecords={buckets.length} onPageChange={setPage} />
       )}
     </div>
   );

@@ -3,6 +3,8 @@ import * as xlsx from "xlsx";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireCompany, authorizeOrdersRequest, ApiError } from "@/lib/auth";
 import { withErrorHandling } from "@/lib/apiResponse";
+import { signedUploadUrl } from "@/lib/signedLinks";
+import { getRetentionDays } from "@/lib/dataRetention";
 
 // Full column set for the Order Processing Excel export — one row per
 // dispatched item, every document/status field an order can carry. `key`
@@ -175,6 +177,8 @@ export const GET = withErrorHandling(async (request) => {
   const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
   const proto = request.headers.get("x-forwarded-proto") || new URL(request.url).protocol.replace(":", "");
   const backendBase = `${proto}://${host}`;
+  // how many days these file links stay valid is set by an Admin (Data Retention > Shared file links; 0 = never expires)
+  const linkDays = (await getRetentionDays()).excelLinkDays;
   if (exportRows.length) {
     columns.forEach((col, colIndex) => {
       if (!LINKED_COLUMNS.has(col.key)) return;
@@ -183,7 +187,7 @@ export const GET = withErrorHandling(async (request) => {
         if (!filename) return;
         const cellRef = xlsx.utils.encode_cell({ r: rowIndex + 1, c: colIndex });
         if (worksheet[cellRef]) {
-          worksheet[cellRef].l = { Target: `${backendBase}/uploads/${encodeURIComponent(filename)}`, Tooltip: "Open file" };
+          worksheet[cellRef].l = { Target: signedUploadUrl(backendBase, String(filename), linkDays), Tooltip: linkDays > 0 ? `Open file (link valid ${linkDays} day${linkDays === 1 ? "" : "s"})` : "Open file" };
         }
       });
     });

@@ -44,6 +44,8 @@ COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/scripts ./scripts
+# OCR language data for the E-commerce label reader (lib/ecom/ocr.js) — baked in so it never downloads at runtime.
+COPY --from=builder /app/ocr-data ./ocr-data
 
 # Uploaded files (contracts, invoices, logos) — mount this as a volume in
 # docker-compose so they survive container recreation/redeploys.

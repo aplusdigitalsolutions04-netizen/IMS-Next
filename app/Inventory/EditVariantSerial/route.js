@@ -3,6 +3,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireAuth, requireCompany, requireEditPermission, ApiError } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { ensureCarePackColumn, ensureCarePackPriceColumn } from "@/lib/carePackMigration";
+import { HOLDING_SQL } from "@/lib/serialRules";
 
 // Edits an already-added serial from Item Master's Serial Numbers popup (the
 // counterpart to AddVariantSerial/DeleteVariantSerial) — lets the serial
@@ -35,7 +36,7 @@ export const POST = withErrorHandling(async (request) => {
     if (!rows.length) throw new ApiError(404, "Serial not found.");
 
     const [dupRows] = await conn.query(
-      "SELECT guid FROM inventorystockinserial WHERE serialNumber = ? AND guid != ? AND isDeleted = 0 AND companyGuid = ?",
+      `SELECT guid FROM inventorystockinserial WHERE serialNumber = ? AND guid != ? AND isDeleted = 0 AND companyGuid = ? AND ${HOLDING_SQL}`,
       [trimmedValue, serialGuid, user.companyId]
     );
     if (dupRows.length > 0) throw new ApiError(400, `Serial number "${trimmedValue}" already exists.`);

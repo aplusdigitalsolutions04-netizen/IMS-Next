@@ -69,8 +69,7 @@ export const POST = withErrorHandling(async (request) => {
   if (!fromEmail?.trim()) throw new ApiError(400, "From email is required");
   if (imapEnabled && !imapHost?.trim()) throw new ApiError(400, "IMAP host is required to enable inbox reading");
 
-  // Only Admin can grant sharing — a non-admin creating their own account
-  // has no standing to hand other people access to it unilaterally.
+  // Whoever adds the account (Admin or anyone allowed to add accounts) can choose who else gets access to it.
   const isAdmin = isSuperUser(normalizeRole(user.role));
 
   // One mailbox = one account. If this exact mailbox (same login on the same SMTP
@@ -101,7 +100,7 @@ export const POST = withErrorHandling(async (request) => {
       merged: true,
     });
   }
-  const sharedWithJson = isAdmin && Array.isArray(sharedWith) ? JSON.stringify(sharedWith.map(String)) : null;
+  const sharedWithJson = Array.isArray(sharedWith) ? JSON.stringify(sharedWith.map(String)) : null;
 
   const guid = randomUUID();
   await mysqlPool.query(

@@ -5,6 +5,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, ApiError, requireCompany } from "@/lib/auth";
 import { authorizeSerials } from "@/lib/serialsAuth";
 import { withErrorHandling } from "@/lib/apiResponse";
+import { HOLDING_SQL, ensureSerialCreatorColumn, stampSerialCreator } from "@/lib/serialRules";
 
 export const POST = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
@@ -54,7 +55,7 @@ export const POST = withErrorHandling(async (request) => {
   const existingSerials = new Set();
   if (serialValues.length) {
     const [serialRows] = await mysqlPool.query(
-      "SELECT serialNumber FROM inventorystockinserial WHERE serialNumber IN (?) AND isDeleted=0 AND companyGuid=?",
+      `SELECT serialNumber FROM inventorystockinserial WHERE serialNumber IN (?) AND isDeleted=0 AND companyGuid=? AND ${HOLDING_SQL}`,
       [serialValues, user.companyId]
     );
     serialRows.forEach((serialRow) => existingSerials.add(serialRow.serialNumber));
@@ -116,11 +117,13 @@ export const POST = withErrorHandling(async (request) => {
   }
 
   if (toInsert.length) {
+    await ensureSerialCreatorColumn();
     try {
       await mysqlPool.query(
         "INSERT INTO inventorystockinserial (serialId,guid,companyGuid,itemVariantId,godownGuid,serialNumber,landingPrice,serialStatus,landingPriceReason,isUsed,isDeleted,createdAt) VALUES ?",
         [toInsert.map((insertRow) => [...insertRow, 0, 0, new Date()])]
       );
+      await stampSerialCreator(null, toInsert.map((insertRow) => insertRow[1]), user);
     } catch (insertError) {
       // A dup-entry (or any other) failure here means the whole batch
       // insert didn't happen — reflect that in the results instead of

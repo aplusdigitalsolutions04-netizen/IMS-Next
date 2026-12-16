@@ -8,8 +8,10 @@ import {
 import { inventoryService } from '@/lib/services/inventoryService';
 import { legacyApi } from '@/lib/client/http';
 import Pagination from '../common/Pagination';
+import { useCanDelete } from "@/lib/client/useCanDelete";
 
 const ComboMaster = () => {
+  const canDelete = useCanDelete("combo");
   const [comboName, setComboName] = useState('');
   const [parentVariant, setParentVariant] = useState(null);
   const [components, setComponents] = useState([]);
@@ -438,6 +440,7 @@ const ComboMaster = () => {
                                 >
                                    <Edit size={18} />
                                 </button>
+                                {canDelete && (
                                 <button 
                                   onClick={() => handleDeleteCombo(c.itemVariantId)}
                                   className="bg-red-50 text-red-600 hover:bg-red-100 p-2 rounded-lg transition-colors"
@@ -445,6 +448,7 @@ const ComboMaster = () => {
                                 >
                                    <Trash2 size={18} />
                                 </button>
+                                )}
                              </div>
                           </td>
                        </tr>

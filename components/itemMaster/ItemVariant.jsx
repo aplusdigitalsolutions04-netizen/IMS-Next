@@ -3,15 +3,18 @@ import React, { useState, useEffect, useCallback } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Swal from "sweetalert2";
 import axios from "axios";
-import { Plus, Loader2, ListTree, ArrowLeft, ArrowRightLeft, Trash2, Barcode, Hash, X, Edit2, Search, Settings2, PackagePlus } from "lucide-react";
+import { Plus, Loader2, ListTree, ArrowLeft, ArrowRightLeft, Trash2, Barcode, Hash, X, Edit2, Search, Settings2, PackagePlus, Check } from "lucide-react";
 import CategorySpecificationModal from "../categoryMaster/CategorySpecificationModal";
 import MasterDropdown from "@/components/common/MasterDropdown";
 import { getStoredUser } from "@/lib/client/auth";
 import { promptDeleteRemarks } from "@/lib/client/promptRemarks";
+import { useCanDelete } from "@/lib/client/useCanDelete";
+import Pagination from "@/components/common/Pagination";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "";
 
 const ItemVariant = () => {
+  const canDelete = useCanDelete("variant");
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawItemId = searchParams.get("itemId");
@@ -97,13 +100,49 @@ const ItemVariant = () => {
   const [newBatchGodownGuid, setNewBatchGodownGuid] = useState("");
   const [newBatchVendorId, setNewBatchVendorId] = useState("");
   const [addingBatch, setAddingBatch] = useState(false);
+  // Stock added so far for the open variant (every batch, newest first) and the one being edited
+  const [batches, setBatches] = useState([]);
+  const [batchesLoading, setBatchesLoading] = useState(false);
+  const [editBatch, setEditBatch] = useState(null); // { guid, qty, rate, godownGuid, vendorId }
+  const [savingBatch, setSavingBatch] = useState(false);
+
+  const loadBatches = async (variantId) => {
+    setBatchesLoading(true);
+    try {
+      const res = await axios.get(`${API_BASE_URL}/Inventory/GetVariantBatches`, { params: { itemVariantId: variantId, all: 1 }, headers: getHeaders() });
+      setBatches(res.data?.data || []);
+    } catch {
+      setBatches([]);
+    } finally {
+      setBatchesLoading(false);
+    }
+  };
+
+  const saveBatchEdit = async () => {
+    if (!editBatch) return;
+    setSavingBatch(true);
+    try {
+      await axios.post(`${API_BASE_URL}/Inventory/EditVariantBatch`, { batchGuid: editBatch.guid, qty: Number(editBatch.qty), purchaseRate: Number(editBatch.rate), godownGuid: editBatch.godownGuid || "", vendorId: editBatch.vendorId || "" }, { headers: getHeaders() });
+      setEditBatch(null);
+      await loadBatches(batchModalVariant.itemVariantId);
+      fetchVariants(currentPage, pageSize);
+    } catch (error) {
+      Swal.fire("Could not save", error.response?.data?.message || "Failed to update the batch", "error");
+    } finally {
+      setSavingBatch(false);
+    }
+  };
 
   const openVariantBatches = (v) => {
     setBatchModalVariant(v);
+    setEditBatch(null);
+    loadBatches(v.itemVariantId);
   };
 
   const closeVariantBatches = () => {
     setBatchModalVariant(null);
+    setBatches([]);
+    setEditBatch(null);
     setNewBatchQty("");
     setNewBatchRate("");
     setNewBatchGodownGuid("");
@@ -127,7 +166,11 @@ const ItemVariant = () => {
         { headers: getHeaders() }
       );
       Swal.fire("Success", "Stock added", "success");
-      closeVariantBatches();
+      setNewBatchQty("");
+      setNewBatchRate("");
+      setNewBatchGodownGuid("");
+      setNewBatchVendorId("");
+      loadBatches(batchModalVariant.itemVariantId);
       fetchVariants(currentPage, pageSize);
     } catch (error) {
       Swal.fire("Error", error.response?.data?.message || "Failed to add stock", "error");
@@ -147,10 +190,12 @@ const ItemVariant = () => {
   const [allItems, setAllItems] = useState([]);
   const [loadingAllItems, setLoadingAllItems] = useState(false);
   const [transferSubmitting, setTransferSubmitting] = useState(false);
+  const [transferSearch, setTransferSearch] = useState("");
 
   const openTransferModal = async (v) => {
     setTransferringVariant(v);
     setTransferDestItemId("");
+    setTransferSearch("");
     setLoadingAllItems(true);
     try {
       const response = await axios.get(`${API_BASE_URL}/Inventory/GetItemList`, {
@@ -543,6 +588,7 @@ const ItemVariant = () => {
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200">
 
+                <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider w-12">#</th>
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider">Variant Code</th>
                 {showMrp && <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider text-right">MRP</th>}
                 {showMrp && <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider text-right">Average Price</th>}
@@ -554,13 +600,14 @@ const ItemVariant = () => {
               {variants.length > 0 ? (
                 variants.map((v, index) => {
                   const isExpanded = expandedVariantId === v.itemVariantId;
-                  const colCount = showMrp ? 5 : 3;
+                  const colCount = showMrp ? 6 : 4;
                   return (
                   <React.Fragment key={v.itemVariantId || index}>
                   <tr
                     className="hover:bg-indigo-50/30 transition-colors cursor-pointer"
                     onClick={() => setExpandedVariantId((prev) => (prev === v.itemVariantId ? "" : v.itemVariantId))}
                   >
+                    <td className="py-4 px-6 text-xs font-bold text-slate-400 tabular-nums">{(currentPage - 1) * pageSize + index + 1}</td>
                     <td className="py-4 px-6 text-sm font-bold text-slate-800 font-mono">
                       <span className="bg-slate-100 px-3 py-1.5 rounded-lg border border-slate-200">
                         {v.variantCode}
@@ -625,6 +672,7 @@ const ItemVariant = () => {
                             <ArrowRightLeft size={14} />
                           </button>
                         )}
+                        {canDelete && (
                         <button
                           onClick={() => handleDeleteVariant(v.itemVariantId)}
                           title="Delete"
@@ -632,6 +680,7 @@ const ItemVariant = () => {
                         >
                           <Trash2 size={14} />
                         </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -678,7 +727,7 @@ const ItemVariant = () => {
                 })
               ) : (
                 <tr>
-                  <td colSpan={showMrp ? 5 : 3} className="py-8 px-6 text-center">
+                  <td colSpan={showMrp ? 6 : 4} className="py-8 px-6 text-center">
                     {tableLoading ? (
                       <div className="flex flex-col items-center justify-center text-slate-500">
                         <Loader2 className="animate-spin mb-2" size={24} />
@@ -696,69 +745,13 @@ const ItemVariant = () => {
 
             {/* Pagination Controls */}
             {totalRecords > 0 && (
-              <div className="bg-slate-50 border-t border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-4">
-                  <span className="text-sm text-slate-500 font-medium">
-                    Showing <span className="font-bold text-slate-700">{(currentPage - 1) * pageSize + 1}</span> to <span className="font-bold text-slate-700">{Math.min(currentPage * pageSize, totalRecords)}</span> of <span className="font-bold text-slate-700">{totalRecords}</span> entries
-                  </span>
-                  
-                  <div className="flex items-center gap-2">
-                    <select 
-                      className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-sm font-bold text-slate-600 outline-none focus:border-indigo-400 transition-all cursor-pointer"
-                      value={pageSize}
-                      onChange={(e) => {
-                        setPageSize(Number(e.target.value));
-                        setCurrentPage(1);
-                      }}
-                    >
-                      {[5, 10, 25, 50, 100].map(val => (
-                        <option key={val} value={val}>{val} per page</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button 
-                    disabled={currentPage === 1}
-                    onClick={() => setCurrentPage(prev => prev - 1)}
-                    className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-indigo-600 disabled:opacity-30 disabled:hover:bg-transparent transition-all"
-                  >
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7" /></svg>
-                  </button>
-                  
-                  <div className="flex items-center gap-1">
-                    {Array.from({ length: Math.min(5, Math.ceil(totalRecords / pageSize)) }, (_, i) => {
-                       const pageNum = i + 1;
-                       return (
-                        <button
-                          key={pageNum}
-                          onClick={() => setCurrentPage(pageNum)}
-                          className={`w-10 h-10 rounded-lg text-sm font-bold transition-all ${
-                            currentPage === pageNum ? 'bg-indigo-600 text-white shadow-md shadow-indigo-100' : 'text-slate-600 hover:bg-white hover:text-indigo-600'
-                          }`}
-                        >
-                          {pageNum}
-                        </button>
-                       );
-                    })}
-                  </div>
-
-                  <button 
-                    disabled={currentPage >= Math.ceil(totalRecords / pageSize)}
-                    onClick={() => setCurrentPage(prev => prev + 1)}
-                    className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-indigo-600 disabled:opacity-30 disabled:hover:bg-transparent transition-all"
-                  >
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5l7 7-7 7" /></svg>
-                  </button>
-                </div>
-              </div>
+              <Pagination currentPage={currentPage} pageSize={pageSize} totalRecords={totalRecords} onPageChange={setCurrentPage} onPageSizeChange={(n) => { setPageSize(n); setCurrentPage(1); }} />
             )}
           </div>
 
           {batchModalVariant && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={closeVariantBatches}>
-              <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[80vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+              <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl max-h-[88vh] overflow-y-auto flex flex-col" onClick={(e) => e.stopPropagation()}>
                 <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
                   <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
                     <PackagePlus size={18} className="text-emerald-600" /> Add Stock — {batchModalVariant.variantCode}
@@ -769,8 +762,8 @@ const ItemVariant = () => {
                 </div>
 
                 <div className="px-6 pt-4">
-                  <div className="flex gap-2">
-                    <div className="w-28">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                    <div>
                       <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Qty</label>
                       <input
                         type="number"
@@ -778,11 +771,11 @@ const ItemVariant = () => {
                         value={newBatchQty}
                         onChange={(e) => setNewBatchQty(e.target.value)}
                         className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-100 outline-none"
-                        placeholder="0"
+                        placeholder="e.g. 10"
                       />
                     </div>
-                    <div className="w-32">
-                      <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Purchase Rate</label>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Purchase rate <span className="normal-case font-medium text-slate-400">(per piece)</span></label>
                       <div className="relative">
                         <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-sm font-bold">₹</span>
                         <input
@@ -791,11 +784,11 @@ const ItemVariant = () => {
                           value={newBatchRate}
                           onChange={(e) => setNewBatchRate(e.target.value)}
                           className="w-full border border-slate-300 rounded-xl pl-7 pr-2 py-2 text-sm focus:ring-2 focus:ring-emerald-100 outline-none"
-                          placeholder="0"
+                          placeholder="e.g. 250"
                         />
                       </div>
                     </div>
-                    <div className="flex-1">
+                    <div>
                       <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Godown</label>
                       <select
                         value={newBatchGodownGuid}
@@ -808,31 +801,129 @@ const ItemVariant = () => {
                         ))}
                       </select>
                     </div>
-                    <div className="flex items-end">
-                      <button
-                        onClick={handleAddStock}
-                        disabled={addingBatch || !newBatchQty}
-                        className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-1.5 transition-all disabled:opacity-50 shrink-0"
+                    <div>
+                      <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Vendor</label>
+                      <select
+                        value={newBatchVendorId}
+                        onChange={(e) => setNewBatchVendorId(e.target.value)}
+                        className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-100 outline-none bg-white text-slate-700"
                       >
-                        {addingBatch ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
-                        Add
-                      </button>
+                        <option value="">Select Vendor (optional)</option>
+                        {vendors.map((v) => (
+                          <option key={v.vendorId || v.id} value={v.vendorId || v.id}>{v.vendorFirmName || v.name}</option>
+                        ))}
+                      </select>
                     </div>
                   </div>
-                  <div className="mt-2">
-                    <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Vendor</label>
-                    <select
-                      value={newBatchVendorId}
-                      onChange={(e) => setNewBatchVendorId(e.target.value)}
-                      className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-100 outline-none bg-white text-slate-700"
+                  <div className="mt-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      {Number(newBatchQty) > 0 && newBatchRate !== "" && Number(newBatchRate) >= 0 ? (
+                        <div className="inline-flex items-baseline gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5">
+                          <span className="text-[11px] font-bold uppercase text-emerald-700">Total amount</span>
+                          <span className="text-base font-bold text-emerald-800">{"\u20b9"}{(Number(newBatchQty) * Number(newBatchRate)).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</span>
+                          <span className="text-[11px] text-emerald-700">{Number(newBatchQty)} x {"\u20b9"}{Number(newBatchRate).toLocaleString("en-IN")}</span>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-400">Enter quantity and the rate of one piece. The total amount shows here.</p>
+                      )}
+                      <p className="mt-1 text-[11px] text-slate-400">Each add is recorded as its own price batch. Old batches keep their own rate instead of being averaged away.</p>
+                    </div>
+                    <button
+                      onClick={handleAddStock}
+                      disabled={addingBatch || !newBatchQty}
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2 rounded-xl text-sm font-bold flex items-center gap-1.5 transition-all disabled:opacity-50 shrink-0"
                     >
-                      <option value="">Select Vendor (optional)</option>
-                      {vendors.map((v) => (
-                        <option key={v.vendorId || v.id} value={v.vendorId || v.id}>{v.vendorFirmName || v.name}</option>
-                      ))}
-                    </select>
+                      {addingBatch ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
+                      Add stock
+                    </button>
                   </div>
-                  <p className="text-[11px] text-slate-400 mt-2">Each add is recorded as its own price batch — old batches keep their own rate instead of being averaged away.</p>
+                </div>
+
+                <div className="px-6 pt-5">
+                  <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Stock added so far {batches.length ? `(${batches.length})` : ""}</h3>
+                  <div className="overflow-hidden rounded-xl border border-slate-200">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-[10px] uppercase text-slate-500">
+                        <tr>
+                          <th className="px-3 py-2">Date</th>
+                          <th className="px-3 py-2 text-right">Qty</th>
+                          <th className="px-3 py-2 text-right">Left</th>
+                          <th className="px-3 py-2 text-right">Rate</th>
+                          <th className="px-3 py-2 text-right">Total</th>
+                          <th className="px-3 py-2">Godown</th>
+                          <th className="px-3 py-2">Vendor</th>
+                          <th className="px-3 py-2 text-center">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {batchesLoading && <tr><td colSpan={8} className="px-3 py-6 text-center text-slate-400"><Loader2 size={16} className="inline animate-spin" /></td></tr>}
+                        {!batchesLoading && batches.length === 0 && <tr><td colSpan={8} className="px-3 py-6 text-center text-slate-400">No stock added yet.</td></tr>}
+                        {batches.map((b) => {
+                          const editing = editBatch?.guid === b.guid;
+                          const fromItemMaster = !b.stockInDetailId;
+                          return (
+                            <tr key={b.guid} className={b.qtyRemaining === 0 ? "text-slate-400" : "text-slate-700"}>
+                              <td className="px-3 py-2 whitespace-nowrap">{b.createdAt ? new Date(b.createdAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "-"}</td>
+                              <td className="px-3 py-2 text-right font-semibold">
+                                {editing
+                                  ? <input type="number" min="1" value={editBatch.qty} onChange={(e) => setEditBatch({ ...editBatch, qty: e.target.value })} className="w-20 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs outline-none focus:ring-2 focus:ring-emerald-100" />
+                                  : b.qtyReceived}
+                              </td>
+                              <td className="px-3 py-2 text-right">{b.qtyRemaining}</td>
+                              <td className="px-3 py-2 text-right">
+                                {editing
+                                  ? <input type="number" min="0" value={editBatch.rate} onChange={(e) => setEditBatch({ ...editBatch, rate: e.target.value })} className="w-24 rounded-lg border border-slate-300 px-2 py-1 text-right text-xs outline-none focus:ring-2 focus:ring-emerald-100" />
+                                  : `₹${Number(b.purchaseRate || 0).toLocaleString("en-IN")}`}
+                              </td>
+                              <td className="px-3 py-2 text-right font-semibold">
+                                {`\u20b9${(editing ? (Number(editBatch.qty) || 0) * (Number(editBatch.rate) || 0) : (Number(b.qtyReceived) || 0) * (Number(b.purchaseRate) || 0)).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`}
+                              </td>
+                              <td className="px-3 py-2">
+                                {editing ? (
+                                  <select value={editBatch.godownGuid} onChange={(e) => setEditBatch({ ...editBatch, godownGuid: e.target.value })} className="w-32 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs outline-none focus:ring-2 focus:ring-emerald-100">
+                                    <option value="">No godown</option>
+                                    {godowns.map((g) => <option key={g.guid || g.id} value={g.guid || g.id}>{g.godownName || g.name}</option>)}
+                                  </select>
+                                ) : (b.godownName || "-")}
+                              </td>
+                              <td className="px-3 py-2">
+                                {editing ? (
+                                  <select value={editBatch.vendorId} onChange={(e) => setEditBatch({ ...editBatch, vendorId: e.target.value })} className="w-36 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs outline-none focus:ring-2 focus:ring-emerald-100">
+                                    <option value="">No vendor</option>
+                                    {vendors.map((v) => <option key={v.vendorId || v.id} value={v.vendorId || v.id}>{v.vendorFirmName || v.name}</option>)}
+                                  </select>
+                                ) : (b.vendorName || "-")}
+                              </td>
+                              <td className="px-3 py-2 text-center whitespace-nowrap">
+                                {editing ? (
+                                  <>
+                                    <button onClick={saveBatchEdit} disabled={savingBatch} className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-60">{savingBatch ? "Saving..." : "Save"}</button>
+                                    <button onClick={() => setEditBatch(null)} className="ml-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-100">Cancel</button>
+                                  </>
+                                ) : fromItemMaster ? (
+                                  <button onClick={() => setEditBatch({ guid: b.guid, qty: String(b.qtyReceived), rate: String(b.purchaseRate ?? 0), godownGuid: b.godownGuid || "", vendorId: b.vendorId || "" })} className="rounded-lg p-1.5 text-amber-600 hover:bg-amber-50" title="Edit this stock"><Edit2 size={13} /></button>
+                                ) : (
+                                  <span className="text-[10px] text-slate-400" title="Came in through a Stock In. Edit it in Stock In.">Stock In</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                      {batches.length > 0 && (
+                        <tfoot className="border-t border-slate-200 bg-slate-50 text-xs font-bold text-slate-700">
+                          <tr>
+                            <td className="px-3 py-2">All stock</td>
+                            <td className="px-3 py-2 text-right">{batches.reduce((n, b) => n + (Number(b.qtyReceived) || 0), 0)}</td>
+                            <td className="px-3 py-2 text-right">{batches.reduce((n, b) => n + (Number(b.qtyRemaining) || 0), 0)}</td>
+                            <td className="px-3 py-2" />
+                            <td className="px-3 py-2 text-right text-emerald-700">{"\u20b9"}{batches.reduce((n, b) => n + (Number(b.qtyReceived) || 0) * (Number(b.purchaseRate) || 0), 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</td>
+                            <td colSpan={3} />
+                          </tr>
+                        </tfoot>
+                      )}
+                    </table>
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-end px-6 py-4 mt-2 border-t border-slate-100">
@@ -854,71 +945,104 @@ const ItemVariant = () => {
             />
           )}
 
-          {transferringVariant && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={closeTransferModal}>
-              <div className="bg-white rounded-2xl shadow-xl w-full max-w-md" onClick={(e) => e.stopPropagation()}>
-                <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
-                  <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
-                    <ArrowRightLeft size={18} className="text-teal-600" /> Transfer Variant
-                  </h2>
-                  <button onClick={closeTransferModal} className="text-slate-400 hover:text-slate-700">
-                    <X size={20} />
-                  </button>
-                </div>
+          {transferringVariant && (() => {
+            const others = allItems.filter((it) => String(it.itemId) !== String(rawItemId));
+            const eligible = others.filter((it) => !!it.isTrackable === !!isTrackable);
+            const hidden = others.length - eligible.length;
+            const q = transferSearch.trim().toLowerCase();
+            const shown = q ? eligible.filter((it) => `${it.itemName || ""} ${it.itemCode || ""} ${it.categoryName || ""} ${it.brandName || ""}`.toLowerCase().includes(q)) : eligible;
+            const chosen = eligible.find((it) => String(it.itemId) === String(transferDestItemId));
+            return (
+              <div data-no-drawer className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4" onClick={closeTransferModal}>
+                <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 shrink-0">
+                    <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                      <ArrowRightLeft size={18} className="text-teal-600" /> Transfer Variant
+                    </h2>
+                    <button onClick={closeTransferModal} className="text-slate-400 hover:text-slate-700">
+                      <X size={20} />
+                    </button>
+                  </div>
 
-                <div className="px-6 py-5 space-y-4">
-                  <p className="text-sm text-slate-500">
-                    Move <span className="font-bold text-slate-700">{transferringVariant.variantCode}</span> to a different item —
-                    its stock, serial numbers, specifications, and barcodes all move with it.
-                  </p>
+                  <div className="px-6 py-5 space-y-4 overflow-y-auto min-h-0">
+                    <div className="rounded-xl bg-slate-50 border border-slate-100 px-4 py-3 text-sm">
+                      <p className="font-bold text-slate-800 break-words">{transferringVariant.variantName || transferringVariant.variantCode}</p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {transferringVariant.variantCode ? `Code ${transferringVariant.variantCode} · ` : ""}{isTrackable ? "Serialized" : "Non-serialized"}
+                      </p>
+                      <p className="text-xs text-slate-500 mt-2">Its stock, serial numbers, specifications and barcodes all move with it.</p>
+                    </div>
 
-                  <div>
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5 block">Destination Item</label>
-                    {loadingAllItems ? (
-                      <div className="flex items-center gap-2 text-sm text-slate-500 py-2">
-                        <Loader2 size={14} className="animate-spin" /> Loading items...
-                      </div>
-                    ) : (() => {
-                      const eligibleItems = allItems.filter((it) => it.itemId !== rawItemId && !!it.isTrackable === !!isTrackable);
-                      return eligibleItems.length === 0 ? (
+                    <div>
+                      <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5 block">Destination Item</label>
+                      {loadingAllItems ? (
+                        <div className="flex items-center gap-2 text-sm text-slate-500 py-2">
+                          <Loader2 size={14} className="animate-spin" /> Loading items...
+                        </div>
+                      ) : eligible.length === 0 ? (
                         <p className="text-xs text-amber-600 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2.5">
-                          No other item with the same &quot;Ask Serial No.&quot; setting exists yet. Create one first (Item Master), then transfer here.
+                          {others.length === 0
+                            ? "There is no other item yet. Create one in Item Master, then transfer here."
+                            : `No other ${isTrackable ? "serialized" : "non-serialized"} item exists. Create one in Item Master (with the same "Ask Serial No." setting), then transfer here.`}
                         </p>
                       ) : (
-                        <select
-                          value={transferDestItemId}
-                          onChange={(e) => setTransferDestItemId(e.target.value)}
-                          className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
-                        >
-                          <option value="">Select an item...</option>
-                          {eligibleItems.map((it) => (
-                            <option key={it.itemId} value={it.itemId}>{it.itemName}{it.categoryName ? ` (${it.categoryName})` : ""}</option>
-                          ))}
-                        </select>
-                      );
-                    })()}
-                    <p className="text-[11px] text-slate-400 mt-1.5">
-                      Only items with the same &quot;Ask Serial No.&quot; setting are shown, so stock keeps showing up correctly after the move.
-                    </p>
+                        <>
+                          <input
+                            value={transferSearch}
+                            onChange={(e) => setTransferSearch(e.target.value)}
+                            placeholder="Search item, code or category..."
+                            autoFocus
+                            className="w-full border border-slate-200 rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 mb-2"
+                          />
+                          <div className="border border-slate-200 rounded-xl max-h-64 overflow-y-auto divide-y divide-slate-100">
+                            {shown.length === 0 ? (
+                              <p className="px-3 py-4 text-center text-xs text-slate-400">No item matches &quot;{transferSearch}&quot;</p>
+                            ) : shown.map((it) => {
+                              const on = String(it.itemId) === String(transferDestItemId);
+                              return (
+                                <button
+                                  key={it.itemId}
+                                  type="button"
+                                  onClick={() => setTransferDestItemId(it.itemId)}
+                                  className={`w-full text-left px-3 py-2.5 flex items-center justify-between gap-3 transition-colors ${on ? "bg-teal-50" : "hover:bg-slate-50"}`}
+                                >
+                                  <span className="min-w-0">
+                                    <span className="block text-sm font-semibold text-slate-800 truncate">{it.itemName}</span>
+                                    <span className="block text-[11px] text-slate-400 truncate">{[it.categoryName, it.brandName, it.itemCode].filter(Boolean).join(" · ") || "—"}</span>
+                                  </span>
+                                  {on && <Check size={16} className="text-teal-600 shrink-0" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-1.5">
+                            {shown.length} item{shown.length === 1 ? "" : "s"} shown. Only items with the same &quot;Ask Serial No.&quot; setting are listed{hidden > 0 ? ` (${hidden} other${hidden === 1 ? "" : "s"} hidden)` : ""}, so stock keeps showing up correctly after the move.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 px-6 py-4 border-t border-slate-100 shrink-0">
+                    <span className="text-xs text-slate-500 truncate">{chosen ? <>To: <b className="text-slate-700">{chosen.itemName}</b></> : ""}</span>
+                    <div className="flex items-center gap-3">
+                      <button onClick={closeTransferModal} className="px-4 py-2 rounded-lg text-sm font-semibold text-slate-600 hover:bg-slate-100">
+                        Cancel
+                      </button>
+                      <button
+                        onClick={handleTransferVariant}
+                        disabled={transferSubmitting || !transferDestItemId}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {transferSubmitting ? <Loader2 size={14} className="animate-spin" /> : <ArrowRightLeft size={14} />}
+                        {transferSubmitting ? "Transferring..." : "Transfer"}
+                      </button>
+                    </div>
                   </div>
                 </div>
-
-                <div className="flex items-center justify-end gap-3 px-6 py-4 border-t border-slate-100">
-                  <button onClick={closeTransferModal} className="px-4 py-2 rounded-lg text-sm font-semibold text-slate-600 hover:bg-slate-100">
-                    Cancel
-                  </button>
-                  <button
-                    onClick={handleTransferVariant}
-                    disabled={transferSubmitting || !transferDestItemId}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold bg-teal-600 text-white hover:bg-teal-700 disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    {transferSubmitting ? <Loader2 size={14} className="animate-spin" /> : <ArrowRightLeft size={14} />}
-                    {transferSubmitting ? "Transferring..." : "Transfer"}
-                  </button>
-                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
   );
 };

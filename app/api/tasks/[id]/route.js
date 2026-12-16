@@ -6,6 +6,7 @@ import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { ensureTasksTable, getTaskStatuses, getTerminalTaskStatusValues } from "@/lib/tasksMigration";
 import { createNotification } from "@/lib/notifications";
 import { deleteUploadedFile } from "@/lib/upload";
+import { completeStepFromTask } from "@/lib/contractWorkflow";
 
 const canAssign = (user) => isSuperUser(normalizeRole(user.role)) || !!user.allow_assign_tasks;
 // Separate from canAssign: a task's own creator can always edit/delete it
@@ -145,6 +146,18 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   if (fields.length === 0 && !Array.isArray(body.assignedTo)) throw new ApiError(400, "Nothing to update.");
   if (fields.length > 0) {
     await mysqlPool.query(`UPDATE tasks SET ${fields.join(", ")} WHERE guid = ?`, [...values, id]);
+  }
+
+  // A Contract Approval Workflow task stays in step with its workflow stage: marking it Done finishes the stage
+  // (and starts the next one), and moving it to someone else moves the stage's owner (see lib/contractWorkflow.js).
+  if (task.workflowStepGuid) {
+    if (body.status !== undefined) {
+      const terminalValues = await getTerminalTaskStatusValues();
+      if (terminalValues.has(body.status) && !terminalValues.has(task.status)) await completeStepFromTask(task.workflowStepGuid, user);
+    }
+    if (Array.isArray(body.assignedTo) && body.assignedTo[0]) {
+      await mysqlPool.query("UPDATE contract_workflow_steps SET assigneeGuid = ? WHERE guid = ? AND status = 'Open'", [String(body.assignedTo[0]), task.workflowStepGuid]);
+    }
   }
   return NextResponse.json({ message: "Task updated" });
 });

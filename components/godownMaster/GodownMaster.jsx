@@ -122,7 +122,7 @@ export default function GodownMaster({ currentUser }) {
         <div className="border-b border-slate-100 bg-white px-5 py-5">
           <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
             <div>
-              <h1 className="text-2xl font-black tracking-tight text-slate-950">Godown Master</h1>
+              <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">Godown Master</h1>
               <p className="mt-1 text-sm font-medium text-slate-500">Manage internal godowns used while adding printer serials.</p>
             </div>
 
@@ -164,6 +164,7 @@ export default function GodownMaster({ currentUser }) {
             <table className="min-w-full divide-y divide-slate-200">
               <thead className="bg-slate-50">
                 <tr>
+                  <th className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500 w-12">#</th>
                   <th className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Godown Name</th>
                   <th className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Address</th>
                   <th className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Default</th>
@@ -171,8 +172,9 @@ export default function GodownMaster({ currentUser }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 bg-white">
-                {filteredGodowns.map((godown) => (
+                {filteredGodowns.map((godown, rowIdx) => (
                   <tr key={godown.guid} className="transition hover:bg-slate-50">
+                    <td className="px-4 py-3 text-xs font-bold text-slate-400 tabular-nums">{rowIdx + 1}</td>
                     <td className="whitespace-nowrap px-6 py-4 text-sm font-bold text-slate-900">
                       <span className="inline-flex items-center gap-2">
                         <MapPin size={16} className="text-indigo-500" />
@@ -196,9 +198,11 @@ export default function GodownMaster({ currentUser }) {
                         <button onClick={() => openModal(godown)} disabled={!canManage} className="rounded-lg p-1.5 text-indigo-600 transition hover:bg-indigo-50 disabled:opacity-50" title="Edit">
                           <Edit2 size={18} />
                         </button>
+                        {canDelete && (
                         <button onClick={() => handleDelete(godown)} disabled={!canDelete} className="rounded-lg p-1.5 text-rose-600 transition hover:bg-rose-50 disabled:opacity-50" title="Delete">
                           <Trash2 size={18} />
                         </button>
+                        )}
                       </div>
                     </td>
                   </tr>

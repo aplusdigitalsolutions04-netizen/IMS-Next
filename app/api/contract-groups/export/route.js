@@ -2,7 +2,7 @@ import * as xlsx from "xlsx";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, resolveScopedCompanyGuid } from "@/lib/auth";
 import { withErrorHandling } from "@/lib/apiResponse";
-import { authorizeGroups, loadCompanyNames, parseJson, CANCELLED_SOURCE_STATUSES } from "@/lib/contractGroupsHelpers";
+import { authorizeGroups, loadCompanyNames, parseJson, CANCELLED_SOURCE_STATUSES, groupVisibility, ownRowsFilter, requireGroupFlag } from "@/lib/contractGroupsHelpers";
 import { calcRow, round2, num, sheetFromObjects, workbookResponse } from "@/lib/contractGroupsExcel";
 
 const fmtDate = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
@@ -12,16 +12,19 @@ const fmtDate = (d) => (d ? new Date(d).toISOString().slice(0, 10) : "");
 export const GET = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   await authorizeGroups(user);
+  requireGroupFlag(user, "allow_group_export", "export Contract Groups");
   const picked = resolveScopedCompanyGuid(user, request);
   const names = await loadCompanyNames();
 
+  const vis = groupVisibility(user, picked);
+  const own = ownRowsFilter(user);
   const [groups] = await mysqlPool.query(
-    `SELECT guid, companyGuid, name, customValues, createdAt FROM contract_groups WHERE isDeleted = 0 ${picked ? "AND companyGuid = ?" : ""} ORDER BY createdAt DESC`,
-    picked ? [picked] : []
+    `SELECT g.guid, g.companyGuid, g.name, g.customValues, g.createdAt FROM contract_groups g WHERE g.isDeleted = 0 AND ${vis.sql} ORDER BY g.createdAt DESC`,
+    vis.params
   );
   const [columns] = await mysqlPool.query("SELECT guid, label FROM contract_group_columns WHERE isActive = 1 ORDER BY displayOrder, createdAt");
   const guids = groups.map((g) => g.guid);
-  const [rows] = guids.length ? await mysqlPool.query("SELECT * FROM contract_group_rows WHERE groupGuid IN (?) ORDER BY rowDate ASC, sortOrder ASC", [guids]) : [[]];
+  const [rows] = guids.length ? await mysqlPool.query(`SELECT * FROM contract_group_rows WHERE groupGuid IN (?) ${own.sql} ORDER BY rowDate ASC, sortOrder ASC`, [guids, ...own.params]) : [[]];
   const byGroup = new Map();
   for (const r of rows) { if (!byGroup.has(r.groupGuid)) byGroup.set(r.groupGuid, []); byGroup.get(r.groupGuid).push(r); }
   const [statuses] = await mysqlPool.query("SELECT guid, label FROM contract_group_commission_statuses");

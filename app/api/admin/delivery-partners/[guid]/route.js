@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireCompany, authorizeMasterWrite, authorizeMasterDelete, ApiError } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
+import { ensureMailTaskTables } from "@/lib/orderMailTasks";
 
 const CODE = "DELIVERY_PARTNER";
 
@@ -24,7 +25,7 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   authorizeMasterWrite(user, "deliveryPartnerMaster", { isCreate: false, denyMessage: "You do not have permission to edit delivery partners." });
   const { guid } = await params;
 
-  const { name, isActive } = await parseJsonBody(request);
+  const { name, isActive, trackingLink } = await parseJsonBody(request);
   const option = await findOwnedOption(guid, user.companyId);
   if (!option) throw new ApiError(404, "Delivery partner not found.");
 
@@ -39,6 +40,23 @@ export const PUT = withErrorHandling(async (request, { params }) => {
 
   if (isActive !== undefined) {
     await mysqlPool.query("UPDATE dropdown_option SET is_active = ? WHERE id = ?", [isActive ? 1 : 0, option.id]);
+  }
+
+  // Tracking link template, e.g. https://example.com/track?id={TRACKING_ID}. Empty removes it.
+  if (trackingLink !== undefined) {
+    await ensureMailTaskTables();
+    const link = String(trackingLink || "").trim();
+    const partner = name !== undefined ? String(name).trim() : option.option_value;
+    if (link && !/^https?:\/\//i.test(link)) throw new ApiError(400, "The tracking link must start with http:// or https://");
+    if (link && !/\{\{?\s*TRACKING_ID\s*\}?\}/i.test(link)) throw new ApiError(400, "The tracking link must contain {TRACKING_ID} where the tracking number goes.");
+    if (link) {
+      await mysqlPool.query(
+        "INSERT INTO delivery_partner_links (companyGuid, partnerName, linkTemplate) VALUES (?,?,?) ON DUPLICATE KEY UPDATE linkTemplate = VALUES(linkTemplate)",
+        [user.companyId, partner, link]
+      );
+    } else {
+      await mysqlPool.query("DELETE FROM delivery_partner_links WHERE companyGuid = ? AND LOWER(partnerName) = LOWER(?)", [user.companyId, partner]);
+    }
   }
 
   return NextResponse.json({ message: "Delivery partner updated" });

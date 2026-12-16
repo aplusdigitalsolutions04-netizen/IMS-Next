@@ -4,8 +4,10 @@ import Swal from "sweetalert2";
 import { Edit2, Trash2, Plus, Loader2, Link2 } from "lucide-react";
 import { legacyApi } from "@/lib/client/http";
 import PageHeader from "../common/PageHeader";
+import { useCanDelete } from "@/lib/client/useCanDelete";
 
 export default function CategoryBrandMapping() {
+  const canDelete = useCanDelete("mapping");
   const [mappings, setMappings] = useState([]);
   const [categories, setCategories] = useState([]);
   const [brands, setBrands] = useState([]);
@@ -212,6 +214,7 @@ export default function CategoryBrandMapping() {
                         >
                           <Edit2 size={16} />
                         </button>
+                        {canDelete && (
                         <button
                           onClick={() => handleDeleteMapping(map.mappingId)}
                           className="p-2 text-red-600 hover:bg-red-100 rounded-lg transition-colors tooltip"
@@ -219,6 +222,7 @@ export default function CategoryBrandMapping() {
                         >
                           <Trash2 size={16} />
                         </button>
+                        )}
                       </div>
                     </td>
                   </tr>

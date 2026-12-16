@@ -4,7 +4,9 @@ import { Mail, X, FileText, Plus, Loader2, Send, AlertCircle, CheckCircle, Trash
 import Swal from "sweetalert2";
 import api from "@/lib/client/apiClient";
 import RichTextEditor, { insertHtmlAtEnd } from "./RichTextEditor";
-import { bodyAsHtml } from "@/lib/emailHtml";
+import { bodyAsHtml, limitUnsizedImages, fillSignature, signatureBlock, escapeHtml } from "@/lib/emailHtml";
+import { getStoredUser } from "@/lib/client/auth";
+import { useCompany } from "@/lib/client/CompanyContext";
 
 // A fresh, order-independent email — for Settings > Email Inbox, where
 // there's an account (and so an accountGuid + purpose) to send from but no
@@ -19,15 +21,24 @@ const VAR_REGEX = /\{\{([A-Z0-9_]+)\}\}/g;
 // Email Inbox is account-first navigation — you're already inside one
 // specific account's Inbox/Sent before Compose is even reachable, so there's
 // nothing to pick here; it just sends from that account.
-export default function ComposeEmailModal({ account, onClose, onSent }) {
+// `initial` (optional) opens it as a Reply / Reply All / Forward instead of a blank mail: { mode, to, cc, subject, quoteHtml,
+// inReplyTo, references } from lib/emailReply.js. The template step is skipped, and the body starts with the account's
+// signature above the quoted original.
+export default function ComposeEmailModal({ account, initial = null, onClose, onSent }) {
   const effectiveAccount = account;
+  const { activeCompany } = useCompany();
 
-  const [templatePicker, setTemplatePicker] = useState(true);
+  const [templatePicker, setTemplatePicker] = useState(!initial);
   const [templates, setTemplates] = useState([]);
   const [templatesLoading, setTemplatesLoading] = useState(true);
   const [pickedTemplateGuid, setPickedTemplateGuid] = useState(null);
 
-  const [draft, setDraft] = useState({ to: "", cc: "", bcc: "", subject: "", body: "" });
+  const [draft, setDraft] = useState(() => {
+    if (!initial) return { to: "", cc: "", bcc: "", subject: "", body: "" };
+    const me = getStoredUser();
+    const sig = signatureBlock(fillSignature(account.signature, me?.fullName || me?.username || ""), account.guid);
+    return { to: initial.to || "", cc: initial.cc || "", bcc: "", subject: initial.subject || "", body: `<br>${sig ? `${sig}<br>` : ""}${initial.quoteHtml || ""}` };
+  });
   const [pendingVars, setPendingVars] = useState([]);
   const [pendingVarValues, setPendingVarValues] = useState({});
   const [attachments, setAttachments] = useState([]);
@@ -58,11 +69,22 @@ export default function ComposeEmailModal({ account, onClose, onSent }) {
   // (Templates written in the rich-text editor are already HTML and are passed through as they are.)
   const plainToHtml = (text) => bodyAsHtml(text);
 
+  // A template shared by several companies / all companies says {{COMPANY_NAME}} and {{USER_NAME}}: those are the company the person is
+  // working in and the person writing the mail, filled in here by itself (nobody has to type them).
+  const selfVars = () => {
+    const me = getStoredUser();
+    const name = me?.fullName || me?.username || "";
+    return { COMPANY_NAME: activeCompany?.name || "", USER_NAME: name, USERNAME: name, SENDER_NAME: name };
+  };
+  const fillSelf = (text, html) => Object.entries(selfVars()).reduce((t, [k, v]) => (v ? t.split(`{{${k}}}`).join(html ? escapeHtml(v) : v) : t), String(text || ""));
+
   const pickTemplate = (tpl) => {
     setPickedTemplateGuid(tpl.guid);
-    const bodyHtml = plainToHtml(tpl.emailBody || "");
-    setDraft({ to: "", cc: tpl.emailCc || "", bcc: tpl.emailBcc || "", subject: tpl.emailSubject || "", body: bodyHtml });
-    setPendingVars(findPendingVars(tpl.emailSubject || "", tpl.emailBody || ""));
+    const subjectText = fillSelf(tpl.emailSubject || "", false);
+    const bodyText = fillSelf(tpl.emailBody || "", true);
+    const bodyHtml = plainToHtml(bodyText);
+    setDraft({ to: "", cc: tpl.emailCc || "", bcc: tpl.emailBcc || "", subject: subjectText, body: withSignature(bodyHtml) });
+    setPendingVars(findPendingVars(subjectText, bodyText));
     setPendingVarValues({});
     setInlineImages([]);
     setTemplatePicker(false);
@@ -70,7 +92,7 @@ export default function ComposeEmailModal({ account, onClose, onSent }) {
 
   const skipTemplate = () => {
     setPickedTemplateGuid(null);
-    setDraft({ to: "", cc: "", bcc: "", subject: "", body: "" });
+    setDraft({ to: "", cc: "", bcc: "", subject: "", body: withSignature("") });
     setPendingVars([]);
     setPendingVarValues({});
     setInlineImages([]);
@@ -85,13 +107,29 @@ export default function ComposeEmailModal({ account, onClose, onSent }) {
     setPendingVars((prev) => prev.filter((v) => v !== varName));
   };
 
+  // The account's signature with the sender's name filled in ("" when the account has none).
+  const signatureHtml = () => {
+    if (!effectiveAccount.signature) return "";
+    const me = getStoredUser();
+    const name = me?.fullName || me?.username || "";
+    return ["{{USER_NAME}}", "{{USERNAME}}", "{{SENDER_NAME}}"].reduce((t, k) => t.split(k).join(name), limitUnsizedImages(effectiveAccount.signature));
+  };
+  // A new mail starts with the account's signature already at the bottom, so it shows without a click.
+  const withSignature = (bodyHtml) => insertHtmlAtEnd(bodyHtml, signatureHtml());
   const insertSignature = () => {
     if (!effectiveAccount.signature) return;
-    setDraft((d) => ({ ...d, body: insertHtmlAtEnd(d.body, effectiveAccount.signature) }));
+    setDraft((d) => ({ ...d, body: insertHtmlAtEnd(d.body, signatureHtml()) }));
+  };
+  // "Nothing written": empty, or only the signature that was put there automatically.
+  const textOf = (html) => String(html || "").replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+  const imgCount = (html) => (String(html || "").match(/<img\b/gi) || []).length;
+  const bodyIsBlank = (html) => {
+    const sig = signatureHtml();
+    return textOf(html) === textOf(sig) && imgCount(html) <= imgCount(sig);
   };
 
   const discardDraft = async () => {
-    if (!draft.to && !draft.subject && !draft.body) { onClose(); return; }
+    if (!draft.to && !draft.subject && bodyIsBlank(draft.body)) { onClose(); return; }
     const confirm = await Swal.fire({
       title: "Discard this draft?",
       text: "Whatever you've written will be lost.",
@@ -120,7 +158,7 @@ export default function ComposeEmailModal({ account, onClose, onSent }) {
   const handleSend = async () => {
     if (!draft.to.trim()) { setError('"To" email is required'); return; }
     if (!draft.subject.trim()) { setError("Subject is required"); return; }
-    if (!draft.body.trim()) { setError("Email body is required"); return; }
+    if (bodyIsBlank(draft.body)) { setError("Email body is required"); return; }
     if (pendingVars.length > 0) { setError(`Fill in the highlighted variable${pendingVars.length > 1 ? "s" : ""} below before sending.`); return; }
     setSending(true);
     setError("");
@@ -133,6 +171,7 @@ export default function ComposeEmailModal({ account, onClose, onSent }) {
         bodyHtml: draft.body,
         accountGuid: effectiveAccount.guid,
         purpose: effectiveAccount.purpose,
+        ...(initial?.inReplyTo ? { inReplyTo: initial.inReplyTo, references: initial.references } : {}),
         attachments: [
           ...attachments.map((a) => ({ filename: a.name, content: a.base64, encoding: "base64", contentType: a.type })),
           ...inlineImages.map((img) => ({ filename: img.filename, content: img.content, encoding: "base64", contentType: img.contentType, cid: img.cid })),
@@ -149,13 +188,17 @@ export default function ComposeEmailModal({ account, onClose, onSent }) {
   };
 
   return (
-    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between p-4 border-b border-slate-200 shrink-0">
-          <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
-            <Mail size={18} className="text-indigo-600" /> Compose Email
-            <span className="text-xs font-semibold text-slate-400">via {account.accountName}</span>
-          </h3>
+    <div className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-0 sm:p-4" style={{ animation: "cmFade .2s ease both" }}>
+      <style>{`@keyframes cmFade{from{opacity:0}to{opacity:1}}@keyframes cmUp{from{opacity:0;transform:translateY(28px) scale(.98)}to{opacity:1;transform:none}}`}</style>
+      <div className="bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl ring-1 ring-slate-200 w-full max-w-3xl overflow-hidden max-h-[94vh] sm:max-h-[90vh] flex flex-col" style={{ animation: "cmUp .32s cubic-bezier(.2,.9,.3,1.1) both" }}>
+        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 bg-slate-50 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="grid h-9 w-9 place-items-center rounded-xl bg-indigo-600 text-white shrink-0"><Mail size={16} /></span>
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-slate-900 leading-tight">{initial?.mode === "forward" ? "Forward" : initial?.mode === "replyAll" ? "Reply all" : initial?.mode === "reply" ? "Reply" : "New email"}</h3>
+              <p className="text-xs text-slate-500 truncate">Sending from {account.accountName}</p>
+            </div>
+          </div>
           <button onClick={onClose} className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-500">
             <X size={18} />
           </button>
@@ -166,7 +209,8 @@ export default function ComposeEmailModal({ account, onClose, onSent }) {
             <>
               <div className="border border-slate-200 rounded-xl overflow-hidden">
                 <div className="px-4 py-3 bg-slate-50 border-b border-slate-200">
-                  <p className="text-sm font-bold text-slate-800">Choose a Template (optional)</p>
+                  <p className="text-sm font-semibold text-slate-800">Start from a template</p>
+                  <p className="text-xs text-slate-500">Optional. Pick one to fill subject and body.</p>
                 </div>
                 <div className="p-3 space-y-2 max-h-[280px] overflow-y-auto">
                   {templatesLoading ? (
@@ -197,7 +241,7 @@ export default function ComposeEmailModal({ account, onClose, onSent }) {
                 onClick={skipTemplate}
                 className="w-full px-4 py-2.5 text-sm font-bold text-slate-500 hover:text-indigo-600 border border-slate-200 hover:border-indigo-300 rounded-xl transition"
               >
-                Skip — write from scratch
+                Write from scratch
               </button>
             </>
           ) : (
@@ -239,26 +283,26 @@ export default function ComposeEmailModal({ account, onClose, onSent }) {
               )}
 
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wide mb-1">To</label>
-                <input type="text" value={draft.to} onChange={(e) => setDraft((d) => ({ ...d, to: e.target.value }))} placeholder="recipient@example.com" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400 outline-none" />
+                <label className="block text-xs font-medium text-slate-500 mb-1">To</label>
+                <input type="text" value={draft.to} onChange={(e) => setDraft((d) => ({ ...d, to: e.target.value }))} placeholder="recipient@example.com" className="w-full border border-slate-200 bg-white rounded-lg px-3 py-2 text-sm outline-none transition focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400" />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wide mb-1">CC</label>
-                  <input type="text" value={draft.cc} onChange={(e) => setDraft((d) => ({ ...d, cc: e.target.value }))} placeholder="cc@example.com" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400 outline-none" />
+                  <label className="block text-xs font-medium text-slate-500 mb-1">CC</label>
+                  <input type="text" value={draft.cc} onChange={(e) => setDraft((d) => ({ ...d, cc: e.target.value }))} placeholder="cc@example.com" className="w-full border border-slate-200 bg-white rounded-lg px-3 py-2 text-sm outline-none transition focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400" />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wide mb-1">BCC</label>
-                  <input type="text" value={draft.bcc} onChange={(e) => setDraft((d) => ({ ...d, bcc: e.target.value }))} placeholder="bcc@example.com" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400 outline-none" />
+                  <label className="block text-xs font-medium text-slate-500 mb-1">BCC</label>
+                  <input type="text" value={draft.bcc} onChange={(e) => setDraft((d) => ({ ...d, bcc: e.target.value }))} placeholder="bcc@example.com" className="w-full border border-slate-200 bg-white rounded-lg px-3 py-2 text-sm outline-none transition focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400" />
                 </div>
               </div>
               <div>
-                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wide mb-1">Subject</label>
-                <input type="text" value={draft.subject} onChange={(e) => setDraft((d) => ({ ...d, subject: e.target.value }))} placeholder="Email subject" className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400 outline-none" />
+                <label className="block text-xs font-medium text-slate-500 mb-1">Subject</label>
+                <input type="text" value={draft.subject} onChange={(e) => setDraft((d) => ({ ...d, subject: e.target.value }))} placeholder="Email subject" className="w-full border border-slate-200 bg-white rounded-lg px-3 py-2 text-sm outline-none transition focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-400" />
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Body</label>
+                  <label className="text-xs font-medium text-slate-500">Body</label>
                   {effectiveAccount.signature && (
                     <button
                       type="button"
@@ -279,7 +323,7 @@ export default function ComposeEmailModal({ account, onClose, onSent }) {
               </div>
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Attachments</label>
+                  <label className="text-xs font-medium text-slate-500">Attachments</label>
                   <button onClick={() => fileRef.current?.click()} className="flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg border border-indigo-200 transition">
                     <Plus size={11} /> Add File
                   </button>
@@ -323,10 +367,10 @@ export default function ComposeEmailModal({ account, onClose, onSent }) {
               onClick={handleSend}
               disabled={sending || sent || pendingVars.length > 0}
               title={pendingVars.length > 0 ? "Fill in the variables above first" : undefined}
-              className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-bold px-5 py-2 rounded-xl transition"
+              className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 active:scale-[.98] disabled:opacity-60 text-white text-sm font-semibold px-5 py-2 rounded-lg shadow-sm transition"
             >
               {sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-              {sending ? "Sending..." : sent ? "Sent!" : "Send Email"}
+              {sending ? "Sending..." : sent ? "Sent" : "Send"}
             </button>
           </div>
         )}

@@ -1,4 +1,7 @@
+import { resolveEmailAccount, resolveEmailAccountByGuid } from "@/lib/mailer";
 import { getOrderEmailDocuments } from "@/lib/orderEmailDocuments";
+import { mailExtras, getMailTask, describeTask, ensureMailStarters } from "@/lib/orderMailTasks";
+import { forCompanySql, forCompanyParams } from "@/lib/emailTemplateCompanies";
 import { ensureEmailTemplatesAccountColumn } from "@/lib/emailAccountsMigration";
 import { parseTemplateAttachments } from "@/lib/emailTemplateAttachments";
 import { bodyAsHtml, escapeHtml } from "@/lib/emailHtml";
@@ -14,7 +17,22 @@ export const GET = withErrorHandling(async (request, { params }) => {
   requireCompany(user);
   authorizeWarranty(user, "GET");
   const { orderGuid } = await params;
-  const templateGuid = new URL(request.url).searchParams.get("templateGuid");
+  const sp = new URL(request.url).searchParams;
+  let templateGuid = sp.get("templateGuid");
+
+  // A mail task (client tracking / brand warranty) opened from the order: it decides the template, the recipients and
+  // which brand's serial numbers go in the mail, and says what still blocks sending.
+  const taskGuid = sp.get("taskGuid");
+  let task = null;
+  let taskInfo = null;
+  if (taskGuid) {
+    await ensureMailStarters(user.companyId);
+    task = await getMailTask(user.companyId, taskGuid);
+    if (!task || task.orderGuid !== orderGuid) throw new ApiError(404, "Mail task not found");
+    taskInfo = await describeTask(user.companyId, task);
+    if (!templateGuid && taskInfo.template) templateGuid = taskInfo.template.guid;
+  }
+  const extras = await mailExtras(user.companyId, orderGuid, { brand: task?.brand || "" });
 
   const [orderRows] = await mysqlPool.query(`
     SELECT
@@ -78,8 +96,8 @@ export const GET = withErrorHandling(async (request, { params }) => {
     await ensureEmailTemplatesAccountColumn();
     const [chosenRows] = await mysqlPool.query(
       `SELECT emailSubject, emailBody, emailCc, emailBcc, purpose, emailAccountGuid, attachments FROM email_templates
-       WHERE guid = ? AND isActive = 1 AND (companyGuid = ? OR companyGuid IS NULL)`,
-      [templateGuid, user.companyId]
+       WHERE guid = ? AND isActive = 1 AND (${forCompanySql("email_templates")} OR companyGuid IS NULL)`,
+      [templateGuid, ...forCompanyParams(user.companyId)]
     );
     if (chosenRows.length > 0) {
       const chosen = chosenRows[0];
@@ -109,9 +127,22 @@ export const GET = withErrorHandling(async (request, { params }) => {
     expiry = fmt(base);
   } catch {}
 
+  // the company the mail is sent for, not a name typed into the shared template
+  const [[companyRow]] = await mysqlPool.query("SELECT name FROM companies WHERE guid = ?", [user.companyId]);
+  const companyNameForMail = companyRow?.name || "";
+  // the address the mail goes out from: the template's own email account, else the one the purpose / company resolves to
+  let fromAccount = null;
+  try { fromAccount = chosenAccountGuid ? await resolveEmailAccountByGuid(chosenAccountGuid) : await resolveEmailAccount(user.companyId, chosenPurpose || "general"); } catch { fromAccount = null; }
+  const fromEmailForMail = fromAccount?.fromEmail || process.env.SMTP_FROM || process.env.SMTP_USER || "";
   const gem = order.bidNumber || order.orderNumber || order.invoiceNumber || "";
   const emailVars = {
-    "{{COMPANY_NAME}}": template.companyName || "",
+    "{{FROM_EMAIL}}": fromEmailForMail,
+    "{{SENDER_EMAIL}}": fromEmailForMail,
+    "{{COMPANY_NAME}}": companyNameForMail || template.companyName || "",
+    // whoever is sending the mail - so one template/signature carries each sender's own name
+    "{{USER_NAME}}": user.fullName || user.username || "",
+    "{{USERNAME}}": user.fullName || user.username || "",
+    "{{SENDER_NAME}}": user.fullName || user.username || "",
     "{{GEM_NUMBER}}": gem,
     "{{BID_NUMBER}}": gem,
     "{{ORDER_NUMBER}}": String(order.orderNumber || ""),
@@ -173,6 +204,8 @@ export const GET = withErrorHandling(async (request, { params }) => {
     "{{LOGISTICS_DISPATCH_DATE}}": fmt(order.logisticsDispatchDate),
     "{{LAST_DELIVERY_DATE}}": fmt(order.lastDeliveryDate),
     "{{WARRANTY_START_DATE}}": fmt(order.warrantyStartDate),
+    // Courier, tracking link, brand, items and serials (see lib/orderMailTasks.js)
+    ...(extras?.text || {}),
   };
 
   // Subject is plain text; the body is HTML (the rich-text editor), so values dropped into it are HTML-escaped.
@@ -188,7 +221,7 @@ export const GET = withErrorHandling(async (request, { params }) => {
 
   // For a "payment" purpose template, the natural recipient is whoever
   // handles payment on the buyer's side, not the delivery consignee.
-  const to = chosenPurpose === "payment"
+  let to = chosenPurpose === "payment"
     ? (order.paymentAuthorityEmail || order.consigneeEmail || order.buyerEmail || template.emailTo || "")
     : (order.consigneeEmail || order.buyerEmail || template.emailTo || "");
 
@@ -209,7 +242,18 @@ export const GET = withErrorHandling(async (request, { params }) => {
   addRecipients(template.emailTo, "Template default");
 
   const subject = fillText(template.emailSubject || "");
-  const body = fillText(bodyAsHtml(template.emailBody || ""), { html: true });
+  let body = fillText(bodyAsHtml(template.emailBody || ""), { html: true });
+  // Blocks that are already HTML (serial table, tracking block) go in as they are, after the escaping above.
+  for (const [token, html] of Object.entries(extras?.html || {})) body = body.split(token).join(html);
+  // Every address the order has goes into "To" (consignee, buyer and payment authority; the one that matters most for this template first).
+  // The sender removes the ones the mail should not go to, or picks them in the recipient list.
+  const orderAddresses = recipientOptions.filter((r) => r.label !== "Template default").map((r) => r.email);
+  if (orderAddresses.length) {
+    const first = String(to || "").split(/[,;\s]+/).filter((e) => e.includes("@"));
+    to = [...new Set([...first, ...orderAddresses].map((e) => e.toLowerCase()))]
+      .map((low) => [...first, ...orderAddresses].find((e) => e.toLowerCase() === low)).join(", ");
+  }
+  if (task) to = taskInfo.to || to;
 
   // Anything still in {{...}} form after fillText() isn't one of the fixed
   // vars above — rather than silently leaving literal "{{FOO}}" text in the
@@ -228,11 +272,13 @@ export const GET = withErrorHandling(async (request, { params }) => {
     recipientOptions,
     documents,
     templateAttachments,
-    cc: template.emailCc || "",
+    cc: [task && taskInfo.cc, template.emailCc].filter(Boolean).join(", "),
     bcc: template.emailBcc || "",
     subject,
     body,
     unresolvedVariables,
     accountGuid: chosenAccountGuid,
+    purpose: chosenPurpose,
+    task: task ? { guid: task.guid, kind: task.kind, brand: task.brand, status: task.status, blockers: taskInfo.blockers, warnings: taskInfo.warnings } : null,
   });
 });

@@ -1,14 +1,18 @@
 "use client";
 import React, { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Briefcase, Plus, Loader2, Shield, Pencil, Trash2, X, Save, Users as UsersIcon, ChevronDown, ChevronRight, KeyRound } from "lucide-react";
+import { Briefcase, Plus, Loader2, Shield, Pencil, Trash2, X, Save, Users as UsersIcon, ChevronDown, ChevronRight, KeyRound, Search } from "lucide-react";
 import Swal from "sweetalert2";
 import { printerService } from "@/lib/services/api";
 import { PERMISSIONS_LIST, EDIT_PERMISSIONS } from "@/components/users/constants";
-import { RoleBadge, Avatar } from "@/components/users/parts";
+import { Avatar } from "@/components/users/parts";
 import { ADMIN_ROLE_ID } from "@/lib/client/rbac";
+import { useCanDelete } from "@/lib/client/useCanDelete";
+import Pagination from "@/components/common/Pagination";
+import { usePaged } from "@/lib/client/usePaged";
 
 export default function Roles() {
+  const canDelete = useCanDelete("roles");
   const router = useRouter();
   const [roles, setRoles] = useState([]);
   const [users, setUsers] = useState([]);
@@ -20,6 +24,7 @@ export default function Roles() {
   const [updating, setUpdating] = useState(false);
   const [expanded, setExpanded] = useState({});
   const [reassigningUserId, setReassigningUserId] = useState(null);
+  const [search, setSearch] = useState("");
 
   const loadAll = async () => {
     setLoading(true);
@@ -149,155 +154,193 @@ export default function Roles() {
     ...roles.map((r) => ({ value: r.guid, label: r.name })),
   ];
 
-  return (
-    <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-6">
-      <h2 className="text-2xl font-black text-slate-800 flex items-center gap-3 mb-6">
-        <Briefcase className="text-indigo-600" size={28} />
-        Manage Roles
-      </h2>
+  const q = search.trim().toLowerCase();
+  const visibleBuckets = allBuckets.filter((b) => {
+    if (!q) return true;
+    if (b.label.toLowerCase().includes(q)) return true;
+    return (usersByBucket[b.key] || []).some((u) => [u.username, u.fullName, u.email].some((v) => v?.toLowerCase().includes(q)));
+  });
+  const pg = usePaged(visibleBuckets, { size: 10, resetKey: q });
+  const iconBtn = "p-1.5 rounded-lg transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400";
 
-      <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 mb-8 max-w-2xl">
-        <h3 className="text-sm font-black text-slate-700 uppercase tracking-wide mb-4">Create New Role</h3>
-        <div className="mb-4">
-          <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">Role Name</label>
+  return (
+    <div className="w-full space-y-4">
+      {/* Header */}
+      <div className="flex items-center gap-3">
+        <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm"><Briefcase size={19} /></div>
+        <div>
+          <h1 className="text-xl font-extrabold tracking-tight text-slate-900">Manage Roles</h1>
+          <p className="text-xs font-medium text-slate-500">{roles.length} custom role{roles.length !== 1 ? "s" : ""} · decide what each role can open and do, then assign people to it</p>
+        </div>
+      </div>
+
+      {/* Create role — one compact row */}
+      <form
+        onSubmit={(e) => { e.preventDefault(); handleCreate(); }}
+        className="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 flex flex-col sm:flex-row sm:items-end gap-3"
+      >
+        <div className="flex-1 min-w-0">
+          <label htmlFor="new-role-name" className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">New role name</label>
           <input
+            id="new-role-name"
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g. Manager"
-            className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-indigo-100"
+            className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
           />
+          <p className="text-xs text-slate-400 mt-1">A new role starts with no permissions — use the key icon on it below to choose what it can do.</p>
         </div>
-        <p className="text-xs text-slate-400 mb-4">
-          The new role starts with no permissions. After creating it, click &ldquo;Permissions&rdquo; below to decide exactly what it can do.
-        </p>
         <button
-          onClick={handleCreate}
+          type="submit"
           disabled={saving}
-          className="bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 disabled:opacity-50 text-white px-6 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-md transition-all"
+          className="bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white px-5 py-2 rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm sm:mb-5"
         >
-          {saving ? <Loader2 className="animate-spin" size={16} /> : <Plus size={16} />}
-          {saving ? "Creating..." : "Create Role"}
+          {saving ? <Loader2 className="animate-spin" size={15} /> : <Plus size={15} />}
+          {saving ? "Creating…" : "Create role"}
         </button>
-      </div>
+      </form>
 
-      <h3 className="text-sm font-black text-slate-700 uppercase tracking-wide mb-3 flex items-center gap-2">
-        <UsersIcon size={16} className="text-indigo-500" /> All Roles & Users
-      </h3>
-      {loading ? (
-        <div className="p-8 text-center"><Loader2 className="animate-spin mx-auto text-indigo-600" size={20} /></div>
-      ) : (
-        <div className="space-y-3">
-          {allBuckets.map((bucket) => {
-            const bucketUsers = usersByBucket[bucket.key] || [];
-            const isOpen = !!expanded[bucket.key];
-            return (
-              <div key={bucket.key} className="border border-slate-200 rounded-2xl overflow-hidden">
-                <div className="w-full flex items-center justify-between px-4 py-3 bg-slate-50 hover:bg-slate-100 transition-colors">
-                  <button onClick={() => toggleExpanded(bucket.key)} className="flex items-center gap-2 flex-1 min-w-0 text-left">
-                    {isOpen ? <ChevronDown size={16} className="text-slate-400 shrink-0" /> : <ChevronRight size={16} className="text-slate-400 shrink-0" />}
-                    {bucket.isAdmin ? <Shield size={14} className="text-slate-500 shrink-0" /> : <Briefcase size={14} className="text-indigo-500 shrink-0" />}
-                    <span className="font-bold text-slate-700 text-sm">{bucket.label}</span>
-                    {!bucket.isAdmin && (
-                      <span className="text-[10px] text-slate-400 font-semibold shrink-0">
-                        {(bucket.role.permissions || []).length} permissions · {(bucket.role.editPermissions || []).length} edit rights
+      {/* Roles & members */}
+      <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-3 flex-wrap">
+          <h2 className="text-sm font-black text-slate-700 flex items-center gap-2"><UsersIcon size={15} className="text-indigo-500" /> Roles &amp; their members</h2>
+          <div className="relative w-full sm:w-72">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" aria-hidden="true" />
+            <input type="search" aria-label="Search roles or members" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search role or member…"
+              className="w-full pl-9 pr-3 py-2 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500" />
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="p-10 text-center" role="status"><Loader2 className="animate-spin mx-auto text-indigo-600" size={22} /></div>
+        ) : visibleBuckets.length === 0 ? (
+          <p className="p-10 text-center text-sm text-slate-400">No role or member matches “{search}”.</p>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {pg.rows.map((bucket, bi) => {
+              const bucketUsers = usersByBucket[bucket.key] || [];
+              const isOpen = !!expanded[bucket.key] || (!!q && bucketUsers.some((u) => [u.username, u.fullName, u.email].some((v) => v?.toLowerCase().includes(q))));
+              const shownUsers = q && !bucket.label.toLowerCase().includes(q)
+                ? bucketUsers.filter((u) => [u.username, u.fullName, u.email].some((v) => v?.toLowerCase().includes(q)))
+                : bucketUsers;
+              const viewCount = (bucket.role.permissions || []).length;
+              const editCount = (bucket.role.editPermissions || []).length;
+              return (
+                <div key={bucket.key}>
+                  <div className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50 transition-colors">
+                    <span className="w-7 shrink-0 text-right text-xs font-bold text-slate-400 tabular-nums" aria-label="Row number">{pg.offset + bi + 1}</span>
+                    <button type="button" aria-expanded={isOpen} onClick={() => toggleExpanded(bucket.key)} className="flex items-center gap-3 flex-1 min-w-0 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded-lg">
+                      {isOpen ? <ChevronDown size={16} className="text-slate-400 shrink-0" /> : <ChevronRight size={16} className="text-slate-400 shrink-0" />}
+                      <span className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${bucket.isAdmin ? "bg-indigo-100 text-indigo-700" : "bg-slate-100 text-slate-600"}`}>
+                        {bucket.isAdmin ? <Shield size={15} /> : <Briefcase size={15} />}
                       </span>
-                    )}
-                  </button>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-xs font-black text-slate-500 bg-white border border-slate-200 px-2.5 py-1 rounded-full">
-                      {bucketUsers.length} user{bucketUsers.length !== 1 ? "s" : ""}
-                    </span>
-                    {!bucket.isAdmin && (
-                      <>
-                        <button onClick={() => router.push(`/roles/${bucket.role.guid}`)} className="text-emerald-600 hover:text-emerald-800 p-1" title="Edit permissions">
-                          <KeyRound size={15} />
-                        </button>
-                        <button onClick={() => startEdit(bucket.role)} className="text-indigo-500 hover:text-indigo-700 p-1" title="Rename role">
-                          <Pencil size={15} />
-                        </button>
-                        <button onClick={() => handleDelete(bucket.role)} className="text-rose-500 hover:text-rose-700 p-1" title="Delete role">
-                          <Trash2 size={15} />
-                        </button>
-                      </>
-                    )}
+                      <span className="min-w-0">
+                        <span className="block font-bold text-slate-800 text-sm truncate">{bucket.label}</span>
+                        <span className="block text-[11px] text-slate-400 font-semibold">
+                          {bucket.isAdmin ? "Full access to everything" : `${viewCount} page${viewCount !== 1 ? "s" : ""} · ${editCount} action${editCount !== 1 ? "s" : ""}`}
+                        </span>
+                      </span>
+                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-xs font-black text-slate-500 bg-slate-50 border border-slate-200 px-2.5 py-1 rounded-full">
+                        {bucketUsers.length} user{bucketUsers.length !== 1 ? "s" : ""}
+                      </span>
+                      {!bucket.isAdmin && (
+                        <>
+                          <button type="button" onClick={() => router.push(`/roles/${bucket.role.guid}`)} className={`${iconBtn} text-emerald-600 hover:bg-emerald-50`} title="Edit permissions" aria-label={`Edit permissions of ${bucket.label}`}>
+                            <KeyRound size={15} />
+                          </button>
+                          <button type="button" onClick={() => startEdit(bucket.role)} className={`${iconBtn} text-indigo-500 hover:bg-indigo-50`} title="Rename role" aria-label={`Rename ${bucket.label}`}>
+                            <Pencil size={15} />
+                          </button>
+                          {canDelete && (
+                            <button type="button" onClick={() => handleDelete(bucket.role)} className={`${iconBtn} text-rose-500 hover:bg-rose-50`} title="Delete role" aria-label={`Delete ${bucket.label}`}>
+                              <Trash2 size={15} />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
-                {isOpen && (
-                  <div className="divide-y divide-slate-100">
-                    {bucketUsers.length === 0 ? (
-                      <p className="p-4 text-sm text-slate-400">No users in this role.</p>
-                    ) : (
-                      bucketUsers.map((u) => (
-                        <div key={u.id} className="flex items-center justify-between gap-3 px-4 py-3">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <Avatar name={u.fullName || u.username} role={u.role} size="sm" />
-                            <div className="min-w-0">
-                              <p className="text-sm font-bold text-slate-800 truncate">{u.fullName || u.username}</p>
-                              <p className="text-xs text-slate-400 truncate">@{u.username}</p>
+                  {isOpen && (
+                    <div className="bg-slate-50/60 divide-y divide-slate-100 border-t border-slate-100">
+                      {shownUsers.length === 0 ? (
+                        <p className="px-4 py-4 text-sm text-slate-400">No users in this role.</p>
+                      ) : (
+                        shownUsers.map((u, ui) => (
+                          <div key={u.id} className="flex items-center justify-between gap-3 pl-14 pr-4 py-2.5">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <span className="w-7 shrink-0 text-right text-xs font-bold text-slate-400 tabular-nums" aria-label="Row number">{ui + 1}</span>
+                              <Avatar name={u.fullName || u.username} role={u.role} size="sm" />
+                              <div className="min-w-0">
+                                <p className="text-sm font-bold text-slate-800 truncate">{u.fullName || u.username}</p>
+                                <p className="text-xs text-slate-400 truncate">@{u.username}</p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {u.role !== "Admin" && (
+                                <select
+                                  value={u.roleId || ""}
+                                  onChange={(e) => handleReassign(u, e.target.value)}
+                                  disabled={reassigningUserId === u.id}
+                                  aria-label={`Change role of ${u.fullName || u.username}`}
+                                  className="text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 cursor-pointer disabled:opacity-50"
+                                >
+                                  {reassignOptions.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                  ))}
+                                </select>
+                              )}
+                              {reassigningUserId === u.id && <Loader2 size={14} className="animate-spin text-indigo-500" />}
                             </div>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <RoleBadge role={u.role} />
-                            {u.role !== "Admin" && (
-                              <select
-                                value={u.roleId || ""}
-                                onChange={(e) => handleReassign(u, e.target.value)}
-                                disabled={reassigningUserId === u.id}
-                                className="text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 cursor-pointer disabled:opacity-50"
-                                title="Change this user's role"
-                              >
-                                {reassignOptions.map((opt) => (
-                                  <option key={opt.value} value={opt.value}>{opt.label}</option>
-                                ))}
-                              </select>
-                            )}
-                            {reassigningUserId === u.id && <Loader2 size={14} className="animate-spin text-indigo-500" />}
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {!loading && <Pagination currentPage={pg.page} pageSize={pg.pageSize} totalRecords={pg.total} onPageChange={pg.setPage} onPageSizeChange={pg.setPageSize} />}
+      </div>
 
       {editingRole && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onKeyDown={(e) => { if (e.key === "Escape") setEditingRole(null); }}>
+          <form
+            onSubmit={(e) => { e.preventDefault(); handleUpdate(); }}
+            role="dialog" aria-modal="true" aria-labelledby="rename-role-title"
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden"
+          >
             <div className="flex items-center justify-between p-4 border-b border-slate-200">
-              <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
-                <Pencil size={18} className="text-indigo-600" /> Rename Role
+              <h3 id="rename-role-title" className="text-base font-black text-slate-800 flex items-center gap-2">
+                <Pencil size={17} className="text-indigo-600" /> Rename role
               </h3>
-              <button onClick={() => setEditingRole(null)} className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-500">
+              <button type="button" onClick={() => setEditingRole(null)} aria-label="Close" className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-500">
                 <X size={18} />
               </button>
             </div>
-            <div className="p-5 space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1">Role Name</label>
-                <input
-                  type="text"
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-indigo-100"
-                />
-              </div>
+            <div className="p-5">
+              <label htmlFor="rename-role-name" className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">Role name</label>
+              <input
+                id="rename-role-name"
+                type="text"
+                autoFocus
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+              />
             </div>
-            <div className="p-4 border-t border-slate-100 flex justify-end">
-              <button
-                onClick={handleUpdate}
-                disabled={updating}
-                className="bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 disabled:opacity-50 text-white px-6 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-md transition-all"
-              >
-                {updating ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />}
-                {updating ? "Saving..." : "Save Changes"}
+            <div className="p-4 border-t border-slate-100 flex justify-end gap-2">
+              <button type="button" onClick={() => setEditingRole(null)} className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 text-sm font-semibold hover:bg-slate-100">Cancel</button>
+              <button type="submit" disabled={updating} className="bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white px-5 py-2 rounded-xl font-bold text-sm flex items-center gap-2">
+                {updating ? <Loader2 className="animate-spin" size={15} /> : <Save size={15} />}
+                {updating ? "Saving…" : "Save changes"}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
     </div>

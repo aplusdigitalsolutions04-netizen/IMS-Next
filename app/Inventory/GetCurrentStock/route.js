@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
-import { authenticateRequest, requireAuth, requireCompany } from "@/lib/auth";
+import { authenticateRequest, requireAuth, requireCompany, resolveScopedCompanyGuid } from "@/lib/auth";
 import { authorizeInventory } from "@/lib/inventoryAuth";
 import { withErrorHandling } from "@/lib/apiResponse";
 import { ensureNonSerializedBatchTable } from "@/lib/nonSerializedBatchMigration";
@@ -17,13 +17,16 @@ export const GET = withErrorHandling(async (request) => {
   const limit = Number(searchParams.get("limit")) || 10;
   const brandId = searchParams.get("brandId");
   const search = searchParams.get("search");
+  const hideZero = searchParams.get("hideZero") === "1";
   const offset = (page - 1) * limit;
 
   // Deleting an item (DeleteItem route) only soft-deletes the item row
   // itself — its variants keep isDeleted = 0 — so this must exclude
   // deleted items explicitly, not just rely on the variant's own flag.
-  let whereClause = "WHERE v.isDeleted = 0 AND i.isDeleted = 0 AND v.companyGuid = ? AND EXISTS (SELECT 1 FROM companies WHERE guid = v.companyGuid AND isActive = 1) AND i.itemName != 'SYSTEM_COMBOS' AND v.itemVariantId NOT IN (SELECT parentVariantId FROM inventorycombomapping WHERE isDeleted = 0)";
-  const params = [user.companyId];
+  // companyGuid=all (Admin, Dashboard's "All Companies") sums every company; a plain call stays on the session company.
+  const cid = resolveScopedCompanyGuid(user, request);
+  let whereClause = `WHERE v.isDeleted = 0 AND i.isDeleted = 0 ${cid ? "AND v.companyGuid = ?" : ""} AND EXISTS (SELECT 1 FROM companies WHERE guid = v.companyGuid AND isActive = 1) AND i.itemName != 'SYSTEM_COMBOS' AND v.itemVariantId NOT IN (SELECT parentVariantId FROM inventorycombomapping WHERE isDeleted = 0)`;
+  const params = cid ? [cid] : [];
 
   if (brandId && brandId !== "all") {
     whereClause += " AND i.brandId = ?";
@@ -31,9 +34,17 @@ export const GET = withErrorHandling(async (request) => {
   }
 
   if (search) {
-    whereClause += " AND (i.itemName LIKE ? OR v.variantName LIKE ?)";
-    params.push(`%${search}%`, `%${search}%`);
+    // item / variant name, a serial number of the variant (any status), or a specification value from Item Master
+    whereClause += ` AND (i.itemName LIKE ? OR v.variantName LIKE ?
+      OR EXISTS (SELECT 1 FROM inventorystockinserial ss WHERE ss.itemVariantId = v.itemVariantId AND ss.isDeleted = 0 AND ss.serialNumber LIKE ?)
+      OR EXISTS (SELECT 1 FROM inventoryitemvariantspecvalue sp WHERE sp.itemVariantId = v.itemVariantId AND sp.value LIKE ?))`;
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
   }
+
+  // "Hide zero stock": only variants that have stock now (the same live count the list shows: Available serials for
+  // serialized items, inventoryvariantstock.availablePCS for the rest). The list, its total and the page count all
+  // follow it, because they share this WHERE.
+  if (hideZero) whereClause += " AND IF(i.isTrackable, IFNULL(sc.availableCount, 0), IFNULL(s.availablePCS, 0)) > 0";
 
   // For trackable (serialized) variants, availablePCS in inventoryvariantstock
   // is only ever incremented (Stock In, Add Serial No.) — dispatch/return only
@@ -119,6 +130,32 @@ export const GET = withErrorHandling(async (request) => {
     ORDER BY i.itemName ASC, v.variantName ASC
     LIMIT ? OFFSET ?
   `, [...params, limit, offset]);
+
+  // Item Master specifications of each listed variant, and (when searching) the serial numbers that matched the search.
+  if (rows.length) {
+    const ids = rows.map((r) => r.itemVariantId);
+    const [specRows] = await mysqlPool.query(
+      `SELECT sv.itemVariantId, dm.dropdown_name AS specName, sv.value
+         FROM inventoryitemvariantspecvalue sv
+         LEFT JOIN dropdown_master dm ON sv.specificationId = dm.id
+        WHERE sv.itemVariantId IN (?) AND sv.value IS NOT NULL AND sv.value <> ''
+        ORDER BY dm.displayOrder, dm.dropdown_name`,
+      [ids]
+    );
+    const specsBy = {};
+    for (const r of specRows) (specsBy[r.itemVariantId] ||= []).push({ specName: r.specName || "Spec", value: r.value });
+    let serialsBy = {};
+    if (search) {
+      const [serRows] = await mysqlPool.query(
+        `SELECT itemVariantId, serialNumber, serialStatus FROM inventorystockinserial
+          WHERE itemVariantId IN (?) AND isDeleted = 0 AND serialNumber LIKE ?
+          ORDER BY serialNumber LIMIT 500`,
+        [ids, `%${search}%`]
+      );
+      for (const r of serRows) { const l = (serialsBy[r.itemVariantId] ||= []); if (l.length < 5) l.push({ serialNumber: r.serialNumber, status: r.serialStatus }); }
+    }
+    for (const r of rows) { r.specDetails = specsBy[r.itemVariantId] || []; r.matchedSerials = serialsBy[r.itemVariantId] || []; }
+  }
 
   const [[{ total, totalValue, totalQty, lowStockCount }]] = await mysqlPool.query(`
     SELECT

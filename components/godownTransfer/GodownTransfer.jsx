@@ -221,7 +221,7 @@ export default function GodownTransfer({ currentUser }) {
 
       <div className="rounded-lg border border-slate-200 bg-white shadow-sm ring-1 ring-slate-100">
         <div className="border-b border-slate-100 bg-white px-5 py-5">
-          <h1 className="text-2xl font-black tracking-tight text-slate-950">
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">
             {activeTab === 'transfer' && 'Stock Transfer Between Godowns'}
             {activeTab === 'history' && 'Stock Transfer History'}
           </h1>
@@ -371,6 +371,7 @@ export default function GodownTransfer({ currentUser }) {
                 <table className="min-w-full divide-y divide-slate-200">
                   <thead className="bg-slate-50">
                     <tr>
+                      <th className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500 w-12">#</th>
                       <th className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Date</th>
                       <th className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Item</th>
                       <th className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider text-slate-500">Serial No. / Qty</th>
@@ -380,8 +381,9 @@ export default function GodownTransfer({ currentUser }) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 bg-white">
-                    {history.map((item) => (
+                    {history.map((item, rowIdx) => (
                       <tr key={item.id} className="transition hover:bg-slate-50">
+                        <td className="px-4 py-3 text-xs font-bold text-slate-400 tabular-nums">{rowIdx + 1}</td>
                         <td className="whitespace-nowrap px-6 py-4 text-sm text-slate-600 font-medium">
                           {new Date(item.transferDate).toLocaleString()}
                         </td>

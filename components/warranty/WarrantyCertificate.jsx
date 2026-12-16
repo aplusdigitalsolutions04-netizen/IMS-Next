@@ -9,6 +9,8 @@ import {
   Loader2, Plus, RefreshCw, X, Copy, ChevronLeft, ChevronRight
 } from "lucide-react";
 import { hasPermission } from "@/lib/client/rbac";
+import { useCompany } from "@/lib/client/CompanyContext";
+import RichTextToolbar from "@/components/common/RichTextToolbar";
 
 const LIST_PAGE_SIZE = 20;
 const getStoredToken = () => typeof window !== "undefined" ? sessionStorage.getItem("pt_auth_token") : null;
@@ -44,6 +46,10 @@ function PlatformBadge({ platform, gemOrderType }) {
 
 // ─── Main component ───────────────────────────────────────────────────────────
 export default function WarrantyCertificate({ isAdmin, currentUser }) {
+  const { activeCompany, availableCompanies } = useCompany();
+  const [tplInfo, setTplInfo]   = useState({}); // what this company has saved for its certificate
+  const [copyFrom, setCopyFrom] = useState("");
+  const [copying, setCopying]   = useState(false);
   const [page, setPage]         = useState("list"); // "list" | "view" | "template"
   const [listTab, setListTab]   = useState("generate");
   // "warranty" isn't a PROTECTED_EDIT_PERMISSIONS tab — same orphaned-flag
@@ -120,6 +126,7 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
     (async () => {
       try {
         const res = await axios.get(`${API}/api/warranty/template`, { headers: getHeaders() });
+        setTplInfo(res.data || {});
         if (res.data?.headerImagePath) setHeaderImgUrl(`${API}/uploads/${res.data.headerImagePath}`);
         if (res.data?.signatureImagePath) setSignatureImgUrl(`${API}/uploads/${res.data.signatureImagePath}`);
         if (res.data?.htmlBody)        setHtmlBody(res.data.htmlBody);
@@ -128,6 +135,26 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
       }
     })();
   }, []);
+
+  const refreshTplInfo = () => axios.get(`${API}/api/warranty/template`, { headers: getHeaders() }).then((r) => setTplInfo(r.data || {})).catch(() => {});
+
+  const copyFromCompany = async () => {
+    if (!copyFrom) return;
+    const ok = await Swal.fire({ title: "Copy the wording?", text: "This replaces this company's certificate wording and email text. The letterhead and signature stay as they are.", icon: "question", showCancelButton: true, confirmButtonText: "Yes, copy" });
+    if (!ok.isConfirmed) return;
+    setCopying(true);
+    try {
+      const res = await axios.post(`${API}/api/warranty/template/copy-from`, { fromCompanyGuid: copyFrom }, { headers: getHeaders() });
+      if (res.data?.htmlBody) setHtmlBody(res.data.htmlBody);
+      const fresh = await axios.get(`${API}/api/warranty/template`, { headers: getHeaders() });
+      setTplInfo(fresh.data || {});
+      Swal.fire({ toast: true, position: "top-end", icon: "success", title: "Copied", timer: 2000, showConfirmButton: false });
+    } catch (e) {
+      Swal.fire("Error", e.response?.data?.message || "Could not copy", "error");
+    } finally {
+      setCopying(false);
+    }
+  };
 
   // ── Header image upload ─────────────────────────────────────────────────────
   const uploadHeaderImg = async (file) => {
@@ -140,6 +167,7 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
         headers: { ...getHeaders(), "Content-Type": "multipart/form-data" },
       });
       if (res.data?.previewUrl) setHeaderImgUrl(res.data.previewUrl);
+      refreshTplInfo();
       Swal.fire({ toast: true, position: "top-end", icon: "success", title: "Header image saved!", timer: 2000, showConfirmButton: false });
     } catch (e) {
       Swal.fire("Error", e.response?.data?.message || "Upload failed", "error");
@@ -152,6 +180,7 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
     try {
       await axios.put(`${API}/api/warranty/template`, { clearHeader: true }, { headers: getHeaders() });
       setHeaderImgUrl(null);
+      refreshTplInfo();
     } catch (_err) { /* ignore */ }
   };
 
@@ -166,6 +195,7 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
         headers: { ...getHeaders(), "Content-Type": "multipart/form-data" },
       });
       if (res.data?.previewUrl) setSignatureImgUrl(res.data.previewUrl);
+      refreshTplInfo();
       Swal.fire({ toast: true, position: "top-end", icon: "success", title: "Signature/stamp saved!", timer: 2000, showConfirmButton: false });
     } catch (e) {
       Swal.fire("Error", e.response?.data?.message || "Upload failed", "error");
@@ -178,6 +208,7 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
     try {
       await axios.put(`${API}/api/warranty/template`, { clearSignature: true }, { headers: getHeaders() });
       setSignatureImgUrl(null);
+      refreshTplInfo();
     } catch (_err) { /* ignore */ }
   };
 
@@ -187,6 +218,7 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
     try {
       await axios.put(`${API}/api/warranty/template`, { htmlBody }, { headers: getHeaders() });
       setHtmlSaved(true);
+      refreshTplInfo();
       setTimeout(() => setHtmlSaved(false), 2500);
     } catch {
       Swal.fire("Error", "Failed to save template", "error");
@@ -250,6 +282,16 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
       setUploadingCertFor(null);
       setUploadTargetOrder(null);
     }
+  };
+
+  // The Customer column is the order's customer (the buyer organisation on GeM). Some orders have no customer saved: the order id
+  // or "N/A" was stored in its place, which looked like a wrong name. Those show "—"; an address kept as consignee is not shown as a name.
+  // The customer name; when the order has none, the consignee's name (if it is a name, not an address); otherwise nothing.
+  const shownName = (name, orderNo, consignee) => {
+    const n = String(name || "").trim();
+    if (n && !/^n\/?a$/i.test(n) && n !== String(orderNo || "").trim()) return n;
+    const c = String(consignee || "").trim();
+    return c && c.length <= 60 && !/\d{3,}/.test(c) ? c : "";
   };
 
   // ── Filtered orders ─────────────────────────────────────────────────────────
@@ -437,11 +479,56 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
           <div className="w-px h-5 bg-slate-200" />
           <div className="flex items-center gap-2">
             <ShieldCheck size={20} className="text-indigo-600" />
-            <h1 className="text-lg font-bold text-slate-800">Warranty Template Master</h1>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-800">Warranty Template Master</h1>
           </div>
         </div>
 
         <div className="p-6 space-y-6 max-w-7xl mx-auto">
+
+          {/* Which company this certificate is for, what is set up, and a way to start from another company's wording */}
+          {(() => {
+            const items = [
+              ["Letterhead", !!(tplInfo.headerImagePath || tplInfo.headerHtml)],
+              ["Signature and stamp", !!tplInfo.signatureImagePath],
+              ["Certificate wording", !!tplInfo.htmlBody],
+              ["Email text", !!tplInfo.emailBody],
+            ];
+            const others = (availableCompanies || []).filter((c) => c.guid !== activeCompany?.guid);
+            return (
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Certificate for</p>
+                    <p className="text-lg font-extrabold text-slate-900">{activeCompany?.name || "this company"}</p>
+                    <p className="text-xs text-slate-500">Every company has its own letterhead, signature, wording and email text. What you change here changes only this company.</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {items.map(([label, ok]) => (
+                      <span key={label} className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${ok ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-amber-200 bg-amber-50 text-amber-700"}`}>
+                        {ok ? <CheckCircle2 size={13} /> : <X size={13} />} {label}{ok ? "" : " not set"}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                {!tplInfo.htmlBody && (
+                  <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">This company has not saved its own certificate yet, so certificates use the standard wording with no letterhead. Upload the letterhead and signature below, edit the wording, or copy the wording from another company.</p>
+                )}
+                {others.length > 0 && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+                    <span className="text-xs font-semibold text-slate-600">Start from another company&apos;s wording and email text:</span>
+                    <select value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs outline-none focus:border-indigo-400">
+                      <option value="">Choose a company...</option>
+                      {others.map((c) => <option key={c.guid} value={c.guid}>{c.name}</option>)}
+                    </select>
+                    <button type="button" onClick={copyFromCompany} disabled={!copyFrom || copying} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50">
+                      {copying ? "Copying..." : "Copy"}
+                    </button>
+                    <span className="text-[11px] text-slate-400">Letterhead and signature are not copied.</span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Section 1 — Header Image */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -617,7 +704,7 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
           <div className="w-px h-5 bg-slate-200 flex-shrink-0" />
           <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck size={18} className="text-indigo-600 flex-shrink-0" />
-            <span className="font-bold text-slate-800 text-sm truncate">Order #{viewOrder?.orderNumber}</span>
+            <span className="font-bold text-slate-800 text-sm truncate">Order {viewOrder?.orderNumber}</span>
             {viewOrder?.customer && <span className="text-slate-400 text-sm truncate">— {viewOrder.customer}</span>}
             {certStatus === "final"
               ? <span className="bg-green-100 text-green-700 text-[10px] px-2 py-0.5 rounded-full font-bold ml-1 flex-shrink-0">FINAL</span>
@@ -674,6 +761,7 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
                   <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2 mb-3 text-xs text-amber-700 font-medium flex items-center gap-2">
                     <Edit3 size={12} />Edit mode — click anywhere in the certificate to edit. Save Draft when done.
                   </div>
+                  <RichTextToolbar targetRef={editableRef} />
                   <div ref={editableRef} contentEditable suppressContentEditableWarning
                     className="bg-white shadow-xl rounded-xl overflow-hidden"
                     style={{ outline: "2px dashed #f59e0b", minHeight: 600 }} />
@@ -730,7 +818,7 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
         {/* Header */}
         <div className="flex items-center justify-between mb-6 shrink-0">
           <div>
-            <h1 className="text-2xl font-bold text-slate-800 flex items-center gap-2.5">
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-800 flex items-center gap-2.5">
               <ShieldCheck className="text-indigo-600" size={26} />
               Warranty Certificates
             </h1>
@@ -819,10 +907,9 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
                     {paginatedOrders.map((o, index) => (
                       <tr key={o.orderGuid} className="border-t border-slate-50 hover:bg-indigo-50 transition-colors group">
                         <td className="px-4 py-3 text-xs font-semibold text-slate-400">{(orderPage - 1) * orderPageSize + index + 1}</td>
-                        <td className="px-4 py-3"><span className="font-bold text-slate-800">#{o.orderNumber}</span></td>
+                        <td className="px-4 py-3"><span className="font-bold text-slate-800">{o.orderNumber}</span></td>
                         <td className="px-4 py-3 max-w-[180px]">
-                          <div className="font-medium text-slate-700 truncate text-xs">{o.customer || "—"}</div>
-                          {o.consigneeName && <div className="text-[10px] text-slate-400 truncate">{o.consigneeName}</div>}
+                          <div className="font-medium text-slate-700 truncate text-xs" title={shownName(o.customer, o.orderNumber, o.consigneeName)}>{shownName(o.customer, o.orderNumber, o.consigneeName)}</div>
                         </td>
                         <td className="px-4 py-3 max-w-[160px]">
                           <div className="text-xs text-slate-600 truncate font-medium">{o.modelName || "—"}</div>
@@ -929,8 +1016,8 @@ export default function WarrantyCertificate({ isAdmin, currentUser }) {
                       <tr key={c.guid} onClick={() => openSavedCert(c)}
                         className="border-t border-slate-50 hover:bg-slate-50 cursor-pointer transition-colors">
                         <td className="px-4 py-3 text-xs font-semibold text-slate-400">{(certPage - 1) * certPageSize + index + 1}</td>
-                        <td className="px-4 py-3 font-bold text-slate-800">#{c.orderNumber}</td>
-                        <td className="px-4 py-3 text-slate-600 max-w-[160px] truncate text-xs">{c.customerName || "—"}</td>
+                        <td className="px-4 py-3 font-bold text-slate-800">{c.orderNumber}</td>
+                        <td className="px-4 py-3 text-slate-600 max-w-[160px] truncate text-xs">{shownName(c.customerName, c.orderNumber, c.consigneeName)}</td>
                         <td className="px-4 py-3"><PlatformBadge platform={c.platform} gemOrderType={c.gemOrderType} /></td>
                         <td className="px-4 py-3 text-slate-400 text-xs whitespace-nowrap">
                           {new Date(c.updatedAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}

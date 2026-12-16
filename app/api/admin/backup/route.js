@@ -4,6 +4,8 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requirePermission } from "@/lib/auth";
 import { withErrorHandling } from "@/lib/apiResponse";
 import { uploadDir } from "@/lib/upload";
+import { logAudit } from "@/lib/auditTrail";
+import { recordBackup } from "@/lib/backupReminder";
 
 // Full backup — a single ZIP containing:
 //   - database.json: every table's rows as JSON (not a raw SQL file, so
@@ -41,6 +43,10 @@ export const GET = withErrorHandling(async (request) => {
   // throwing, so a fresh install with no uploads yet still produces a valid
   // (uploads-less) backup instead of failing the whole request.
   zip.addLocalFolder(uploadDir, "uploads");
+
+  // remembered for the backup reminder (Admin > Backup & Restore) and the audit trail
+  await recordBackup(user.username || user.email || "Unknown");
+  await logAudit(request, user, { action: "Backup downloaded", entityType: "backup", summary: "A full database backup was downloaded" });
 
   const filename = `ims-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.zip`;
   return new NextResponse(zip.toBuffer(), {

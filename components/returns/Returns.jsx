@@ -1,4 +1,6 @@
 "use client";
+import EmptyState from "@/components/common/EmptyState";
+import { tagRowBackground } from "@/lib/client/tagStyle";
 import React, { useState, useEffect, useRef } from "react";
 import Swal from 'sweetalert2';
 
@@ -22,6 +24,7 @@ import {
   getReturnDispatchId, getUploadFileUrl, sortReturns, normalizeReturns,
   mergeReturnIntoList, createOptimisticReturn,
 } from "@/lib/returnsHelpers";
+import Pagination from "@/components/common/Pagination";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "";
 
@@ -791,7 +794,7 @@ export default function Returns({ returns = [], isLoaded = false, onRefresh, isA
                 Returns Processing
               </span>
             </div>
-            <h1 className="text-xl font-extrabold text-slate-800 tracking-tight">Returns Management</h1>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-800">Returns Management</h1>
             <p className="text-xs text-slate-500">Manage customer returns and stationery verification</p>
           </div>
           
@@ -952,13 +955,7 @@ export default function Returns({ returns = [], isLoaded = false, onRefresh, isA
               {filteredReturns.length === 0 ? (
                 <tr>
                   <td colSpan="12" className="p-12 text-center">
-                    <div className="flex flex-col items-center gap-3">
-                      <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center">
-                        <Box size={32} className="text-slate-300" />
-                      </div>
-                      <p className="text-sm font-medium text-slate-500">No returns found</p>
-                      <p className="text-xs text-slate-400">Try searching for a different serial</p>
-                    </div>
+                    <EmptyState icon={Box} title="No returns found" hint="Try searching for a different serial" actionLabel={searchTerm ? "Clear search" : undefined} onAction={() => setSearchTerm("")} />
                   </td>
                 </tr>
               ) : (
@@ -974,7 +971,7 @@ export default function Returns({ returns = [], isLoaded = false, onRefresh, isA
                   return (
                     <tr 
                       key={item.guid || item.guid || index} 
-                      style={{ "--row-opacity": intensity ? parseInt(intensity) / 100 : undefined }}
+                      style={{ "--row-opacity": intensity ? parseInt(intensity) / 100 : undefined, backgroundColor: tagRowBackground(item.tags) }}
                       className={`hover:bg-slate-50/80 transition-colors ${colorClass || (item.rowColor && !item.rowColor.includes('|') ? item.rowColor : '')}`}
                     >
                       <td className="px-5 py-3.5 text-xs font-bold text-slate-400">
@@ -1133,63 +1130,7 @@ export default function Returns({ returns = [], isLoaded = false, onRefresh, isA
 
         {/* Pagination Controls */}
         {filteredReturns.length > 0 && (
-          <div className="bg-slate-50 border-t border-slate-100 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <span className="text-xs text-slate-500 font-medium">
-                Showing <span className="font-bold text-slate-700">{(currentPageCurrent - 1) * pageSizeCurrent + 1}</span> to <span className="font-bold text-slate-700">{Math.min(currentPageCurrent * pageSizeCurrent, filteredReturns.length)}</span> of <span className="font-bold text-slate-700">{filteredReturns.length}</span> entries
-              </span>
-              
-              <div className="flex items-center gap-2">
-                <select 
-                  className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-bold text-slate-600 outline-none focus:border-orange-400 transition-all cursor-pointer"
-                  value={pageSizeCurrent}
-                  onChange={(e) => {
-                    setPageSizeCurrent(Number(e.target.value));
-                    setCurrentPageCurrent(1);
-                  }}
-                >
-                  {[5, 10, 25, 50, 100].map(val => (
-                    <option key={val} value={val}>{val} per page</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button 
-                disabled={currentPageCurrent === 1}
-                onClick={() => setCurrentPageCurrent(prev => prev - 1)}
-                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-orange-600 disabled:opacity-30 disabled:hover:bg-transparent transition-all"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7" /></svg>
-              </button>
-              
-              <div className="flex items-center gap-1">
-                {Array.from({ length: Math.min(5, Math.ceil(filteredReturns.length / pageSizeCurrent)) }, (_, i) => {
-                   const pageNum = i + 1;
-                   return (
-                    <button
-                      key={pageNum}
-                      onClick={() => setCurrentPageCurrent(pageNum)}
-                      className={`w-8 h-8 rounded-lg text-xs font-bold transition-all ${
-                        currentPageCurrent === pageNum ? 'bg-orange-600 text-white shadow-md shadow-orange-100' : 'text-slate-600 hover:bg-white hover:text-orange-600'
-                      }`}
-                    >
-                      {pageNum}
-                    </button>
-                   );
-                })}
-              </div>
-
-              <button 
-                disabled={currentPageCurrent >= Math.ceil(filteredReturns.length / pageSizeCurrent)}
-                onClick={() => setCurrentPageCurrent(prev => prev + 1)}
-                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-orange-600 disabled:opacity-30 disabled:hover:bg-transparent transition-all"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5l7 7-7 7" /></svg>
-              </button>
-            </div>
-          </div>
+          <Pagination currentPage={currentPageCurrent} pageSize={pageSizeCurrent} totalRecords={filteredReturns.length} onPageChange={setCurrentPageCurrent} onPageSizeChange={(n) => { setPageSizeCurrent(n); setCurrentPageCurrent(1); }} />
         )}
       </div>
     </>
@@ -1398,6 +1339,7 @@ export default function Returns({ returns = [], isLoaded = false, onRefresh, isA
           <table className="w-full text-left text-sm whitespace-nowrap">
             <thead className="bg-slate-50 text-slate-500 text-[10px] uppercase tracking-wider font-bold border-b border-slate-100">
               <tr>
+                <th className="px-5 py-3 w-12">#</th>
                 <th className="px-5 py-3">Tracking / Order</th>
                 <th className="px-5 py-3">Customer</th>
                 <th className="px-5 py-3">Items Sent</th>
@@ -1412,9 +1354,9 @@ export default function Returns({ returns = [], isLoaded = false, onRefresh, isA
             </thead>
             <tbody className="divide-y divide-slate-50">
               {loadingHistory ? (
-                <tr><td colSpan="10" className="p-8 text-center text-slate-400">Loading history...</td></tr>
+                <tr><td colSpan="11" className="p-8 text-center text-slate-400">Loading history...</td></tr>
               ) : stationeryHistory.length === 0 ? (
-                <tr><td colSpan="10" className="p-8 text-center text-slate-400">No stationery returns found</td></tr>
+                <tr><td colSpan="11" className="p-8 text-center text-slate-400">No stationery returns found</td></tr>
               ) : (
                 stationeryHistory
                   .slice((currentPageStationery - 1) * pageSizeStationery, currentPageStationery * pageSizeStationery)
@@ -1426,6 +1368,7 @@ export default function Returns({ returns = [], isLoaded = false, onRefresh, isA
                         style={{ "--row-opacity": intensity ? parseInt(intensity) / 100 : undefined }}
                         className={`hover:bg-slate-50/50 transition-colors ${colorClass || (item.rowColor && !item.rowColor.includes('|') ? item.rowColor : '')}`}
                       >
+                        <td className="px-5 py-3 text-xs font-bold text-slate-400 tabular-nums">{(currentPageStationery - 1) * pageSizeStationery + idx + 1}</td>
                     <td className="px-5 py-4">
                       <div className="flex flex-col">
                         <span className="font-bold text-slate-700 text-xs">{item.trackingId || item.stockOutId}</span>
@@ -1514,63 +1457,7 @@ export default function Returns({ returns = [], isLoaded = false, onRefresh, isA
 
         {/* Pagination Controls for Stationery History */}
         {stationeryHistory.length > 0 && (
-          <div className="bg-slate-50 border-t border-slate-100 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <span className="text-xs text-slate-500 font-medium">
-                Showing <span className="font-bold text-slate-700">{(currentPageStationery - 1) * pageSizeStationery + 1}</span> to <span className="font-bold text-slate-700">{Math.min(currentPageStationery * pageSizeStationery, stationeryHistory.length)}</span> of <span className="font-bold text-slate-700">{stationeryHistory.length}</span> entries
-              </span>
-              
-              <div className="flex items-center gap-2">
-                <select 
-                  className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-bold text-slate-600 outline-none focus:border-orange-400 transition-all cursor-pointer"
-                  value={pageSizeStationery}
-                  onChange={(e) => {
-                    setPageSizeStationery(Number(e.target.value));
-                    setCurrentPageStationery(1);
-                  }}
-                >
-                  {[5, 10, 25, 50, 100].map(val => (
-                    <option key={val} value={val}>{val} per page</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button 
-                disabled={currentPageStationery === 1}
-                onClick={() => setCurrentPageStationery(prev => prev - 1)}
-                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-orange-600 disabled:opacity-30 disabled:hover:bg-transparent transition-all"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7" /></svg>
-              </button>
-              
-              <div className="flex items-center gap-1">
-                {Array.from({ length: Math.min(5, Math.ceil(stationeryHistory.length / pageSizeStationery)) }, (_, i) => {
-                   const pageNum = i + 1;
-                   return (
-                    <button
-                      key={pageNum}
-                      onClick={() => setCurrentPageStationery(pageNum)}
-                      className={`w-8 h-8 rounded-lg text-xs font-bold transition-all ${
-                        currentPageStationery === pageNum ? 'bg-orange-600 text-white shadow-md shadow-orange-100' : 'text-slate-600 hover:bg-white hover:text-orange-600'
-                      }`}
-                    >
-                      {pageNum}
-                    </button>
-                   );
-                })}
-              </div>
-
-              <button 
-                disabled={currentPageStationery >= Math.ceil(stationeryHistory.length / pageSizeStationery)}
-                onClick={() => setCurrentPageStationery(prev => prev + 1)}
-                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-orange-600 disabled:opacity-30 disabled:hover:bg-transparent transition-all"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5l7 7-7 7" /></svg>
-              </button>
-            </div>
-          </div>
+          <Pagination currentPage={currentPageStationery} pageSize={pageSizeStationery} totalRecords={stationeryHistory.length} onPageChange={setCurrentPageStationery} onPageSizeChange={(n) => { setPageSizeStationery(n); setCurrentPageStationery(1); }} />
         )}
       </div>
     </div>

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, authorizeOrdersRequest, requireCompany, ApiError } from "@/lib/auth";
 import { recordSerialMovement } from "@/lib/helpers";
+import { recordOrderEvent } from "@/lib/orderEvents";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 
 const handleReplace = withErrorHandling(async (request, { params }) => {
@@ -40,6 +41,7 @@ const handleReplace = withErrorHandling(async (request, { params }) => {
   await recordSerialMovement(mysqlPool, { companyGuid: user.companyId, serialNumberGuid: dispatch.serialNumberGuid, serialValue: oldValue, dispatchGuid: id, actionType: "ReplacedOut", status: condition === "Damaged" ? "Damaged" : "Available", condition: condition !== "Available" ? condition : null, reason, firmName: dispatch.firmName, customerName: dispatch.customer || "", createdBy: body.replacedBy || "System" });
   await recordSerialMovement(mysqlPool, { companyGuid: user.companyId, serialNumberGuid: targetSerialId, serialValue: newSer[0].value, dispatchGuid: id, actionType: "ReplacedIn", status: "Dispatched", reason, firmName: dispatch.firmName, customerName: dispatch.customer || "", createdBy: body.replacedBy || "System" });
 
+  recordOrderEvent({ companyGuid: user.companyId, orderGuid: dispatch.orderGuid, actor: body.replacedBy || user.username || user.fullName, type: "order_edited", title: "Serial replaced", detail: `${oldValue} → ${newSer[0].value}${reason ? ` · ${reason}` : ""}` });
   return NextResponse.json({ message: "Order replaced successfully", newSerialValue: newSer[0].value });
 });
 

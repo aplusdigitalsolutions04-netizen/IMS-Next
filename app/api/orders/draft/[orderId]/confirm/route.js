@@ -6,6 +6,7 @@ import { broadcastRealtimeEvent } from "@/lib/realtimeEvents";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { consumeNonSerializedBatch } from "@/lib/nonSerializedBatchHelpers";
 import { ensureDraftReservationsTable } from "@/lib/draftReservationMigration";
+import { recordOrderEvent } from "@/lib/orderEvents";
 
 // Converts a Draft order into a real active order. Each draft order_item
 // (which has no serialNumberGuid/modelGuid yet, just a quantity) is
@@ -25,6 +26,7 @@ export const POST = withErrorHandling(async (request, { params }) => {
 
   const body = await parseJsonBody(request);
   const { items } = body;
+  const sendToBilling = body.sendToBilling === true; // "Confirm & Send to Billing"
 
   if (!Array.isArray(items) || items.length === 0) {
     throw new ApiError(400, "At least one item selection is required to confirm the order.");
@@ -59,7 +61,7 @@ export const POST = withErrorHandling(async (request, { params }) => {
     const confirmedSerialGuids = new Set();
 
     for (const item of items) {
-      const { draftItemGuid, modelGuid, serialGuids, nonSerialized, quantity: requestedQuantity } = item;
+      const { draftItemGuid, modelGuid, serialGuids, nonSerialized, quantity: requestedQuantity, units: unitPicks } = item;
       if (!draftItemGuid || !modelGuid) {
         throw new ApiError(400, "Each item requires a model.");
       }
@@ -130,11 +132,23 @@ export const POST = withErrorHandling(async (request, { params }) => {
       // `modelGuid` here may be a real legacy `models` row's guid — resolve it
       // to its migrated itemVariantId (same convention used elsewhere) since
       // inventorystockinserial only ever keys off itemVariantId.
-      const [mappedModel] = await conn.query(
-        "SELECT itemVariantId FROM model_itemvariant_map WHERE modelGuid COLLATE utf8mb4_unicode_ci = ?",
-        [modelGuid]
-      );
-      const resolvedItemVariantId = mappedModel[0]?.itemVariantId || modelGuid;
+      const resolveVariant = async (mg) => {
+        const [mapped] = await conn.query(
+          "SELECT itemVariantId FROM model_itemvariant_map WHERE modelGuid COLLATE utf8mb4_unicode_ci = ?",
+          [mg]
+        );
+        return mapped[0]?.itemVariantId || mg;
+      };
+      const resolvedItemVariantId = await resolveVariant(modelGuid);
+      // The units of one draft line can be different models (e.g. 2 printers of the same kind, one dw and one fdw).
+      // The popup sends the model chosen for each unit; a serial is checked against ITS OWN unit's model.
+      // Older callers send only the line's model, which then applies to every serial like before.
+      const unitModelBySerial = new Map();
+      if (Array.isArray(unitPicks)) {
+        for (const u of unitPicks) {
+          if (u && u.serialGuid && u.modelGuid) unitModelBySerial.set(String(u.serialGuid), String(u.modelGuid));
+        }
+      }
 
       // A serial can already be attached to this draft item directly (added
       // through the order's own edit, not this modal's "Save"). It sits at
@@ -157,7 +171,9 @@ export const POST = withErrorHandling(async (request, { params }) => {
         if (serialRows[0].status !== "Available" && !isOwnReservation && !isOwnAttached) {
           throw new ApiError(400, `Serial ${serialRows[0].value} is not available.`);
         }
-        if (String(serialRows[0].itemVariantId) !== String(resolvedItemVariantId)) {
+        const unitModel = unitModelBySerial.get(String(serialGuid));
+        const expectedVariantId = unitModel ? await resolveVariant(unitModel) : resolvedItemVariantId;
+        if (String(serialRows[0].itemVariantId) !== String(expectedVariantId)) {
           throw new ApiError(400, `Serial ${serialRows[0].value} does not belong to the selected model.`);
         }
 
@@ -169,7 +185,7 @@ export const POST = withErrorHandling(async (request, { params }) => {
           `INSERT INTO order_items
              (guid,companyGuid,orderGuid,serialNumberGuid,modelGuid,itemVariantId,sellingPrice,contractFilename,remarks,warranty)
            VALUES (?,?,?,?,?,?,?,?,?,?)`,
-          [newItemGuid, user.companyId, orderId, serialGuid, modelGuid, serialRows[0].itemVariantId, perUnitPrice, draftItem.contractFilename || null, draftItem.remarks || null, draftItem.warranty || null]
+          [newItemGuid, user.companyId, orderId, serialGuid, unitModel || modelGuid, serialRows[0].itemVariantId, perUnitPrice, draftItem.contractFilename || null, draftItem.remarks || null, draftItem.warranty || null]
         );
 
         await conn.query(
@@ -220,13 +236,14 @@ export const POST = withErrorHandling(async (request, { params }) => {
     // (components/orderTracking/OrderTracking.jsx). Using a different string
     // here meant a confirmed draft order could never show that button.
     await conn.query(
-      "UPDATE orders SET status = 'Order Confirmed', dispatchedBy = ?, dispatchDate = NOW() WHERE guid = ? AND companyGuid = ?",
-      [user.username || "System", orderId, user.companyId]
+      "UPDATE orders SET status = ?, dispatchedBy = ?, dispatchDate = NOW() WHERE guid = ? AND companyGuid = ?",
+      [sendToBilling ? "Send for Billing" : "Order Confirmed", user.username || "System", orderId, user.companyId]
     );
 
     await conn.commit();
+    recordOrderEvent({ companyGuid: user.companyId, orderGuid: orderId, actor: user.username || "System", type: "order_confirmed", title: "Draft confirmed", detail: sendToBilling ? "Order confirmed and sent to Billing" : "Order moved to active orders" });
     broadcastRealtimeEvent(user.companyId, "orders");
-    return NextResponse.json({ message: "Order confirmed and moved to active orders." }, { status: 200 });
+    return NextResponse.json({ message: sendToBilling ? "Order confirmed and sent to Billing." : "Order confirmed and moved to active orders." }, { status: 200 });
   } catch (err) {
     await conn.rollback();
     throw err;

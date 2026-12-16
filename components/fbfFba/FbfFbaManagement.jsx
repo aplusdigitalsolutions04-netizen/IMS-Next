@@ -467,6 +467,7 @@ export default function FbfFbaManagement({ isAdmin, currentUser }) {
       itemId: item.itemId,
       itemKind: item.itemId ? 'nonSerialized' : 'serialized',
       modelName: item.modelName,
+      availableQty: Number(item.quantity || 0),
       quantity: 1,
       amount: '',
       transactionDate: getTodayDateInputValue(),
@@ -791,7 +792,7 @@ export default function FbfFbaManagement({ isAdmin, currentUser }) {
         <div className="flex items-center justify-between mb-8">
           <div>
             <div className="flex items-center gap-3">
-              <h1 className="text-3xl font-black tracking-tight text-slate-950">Sell Out History — {activeTab}</h1>
+              <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">Sell Out History — {activeTab}</h1>
               {!loadingSellHistory && (
                 <span className="inline-flex items-center rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
                   {sellHistory.length} {sellHistory.length === 1 ? 'record' : 'records'}
@@ -943,7 +944,7 @@ export default function FbfFbaManagement({ isAdmin, currentUser }) {
       <div className="w-full space-y-6 pb-20 animate-in fade-in zoom-in-95 duration-300">
         <div className="flex items-center justify-between mb-8">
           <div>
-            <h1 className="text-3xl font-black tracking-tight text-slate-950">Return Stock from FBF/FBA</h1>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">Return Stock from FBF/FBA</h1>
             <p className="mt-1 text-sm font-medium text-slate-500">
               Bring serials or items back into main inventory — still sitting in FBF/FBA, or already sold and returned by a customer.
             </p>
@@ -1175,7 +1176,7 @@ export default function FbfFbaManagement({ isAdmin, currentUser }) {
       <div className="w-full space-y-6 pb-20 animate-in fade-in zoom-in-95 duration-300">
         <div className="flex items-center justify-between mb-8">
           <div>
-            <h1 className="text-3xl font-black tracking-tight text-slate-950">Add Stock to {activeTab}</h1>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">Add Stock to {activeTab}</h1>
             <p className="mt-1 text-sm font-medium text-slate-500">
               Select a warehouse, pick your stock category, and assign serials or quantities.
             </p>
@@ -1572,7 +1573,7 @@ export default function FbfFbaManagement({ isAdmin, currentUser }) {
                 <ShoppingCart size={15} className="text-indigo-600" />
                 FBF/FBA Operations
               </div>
-              <h1 className="mt-3 text-2xl font-black tracking-tight text-slate-950">Marketplace Stock</h1>
+              <h1 className="text-2xl font-extrabold tracking-tight mt-3 text-slate-950">Marketplace Stock</h1>
               <p className="mt-1 max-w-2xl text-sm font-medium text-slate-500">
                 Move printer serials and stationery items into marketplace buckets with scan-first controls.
               </p>
@@ -1665,6 +1666,7 @@ export default function FbfFbaManagement({ isAdmin, currentUser }) {
             <table className="min-w-full divide-y divide-slate-100 text-sm">
               <thead className="bg-slate-50 text-left text-xs font-black uppercase tracking-wide text-slate-500">
                 <tr>
+                  <th className="px-4 py-3 w-12">#</th>
                   <th className="px-4 py-3">Model / Item</th>
                   <th className="px-4 py-3">Brand</th>
                   <th className="px-4 py-3">Warehouse</th>
@@ -1675,8 +1677,9 @@ export default function FbfFbaManagement({ isAdmin, currentUser }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredStock.map((item) => (
+                {filteredStock.map((item, rowIdx) => (
                   <tr key={item.guid} className="transition hover:bg-slate-50/80">
+                    <td className="px-4 py-3 text-xs font-bold text-slate-400 tabular-nums">{rowIdx + 1}</td>
                     <td className="px-4 py-3">
                       <button
                         type="button"

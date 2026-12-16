@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requirePermission, ApiError } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
+import { ensureReminderPurpose } from "@/lib/reminderTemplates";
 
 // "general" is the reserved fallback purpose lib/mailer.js's account
 // resolution always checks for — never allow it to be renamed away or
@@ -19,6 +20,7 @@ export const GET = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   requirePermission(user, "emailAccounts", "You do not have permission to view email purposes.");
 
+  await ensureReminderPurpose(); // "Reminder" purpose (+ starter templates) is there for Email Templates to use
   const [rows] = await mysqlPool.query("SELECT * FROM email_purposes ORDER BY isSystem DESC, label ASC");
   return NextResponse.json({ data: rows });
 });

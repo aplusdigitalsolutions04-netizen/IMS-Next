@@ -4,7 +4,7 @@ import {
   Ruler, ArrowDownCircle, ArrowUpCircle, Plus, Truck, Users,
   Building2, Globe, UploadCloud, Mail, Inbox, Send, ShieldAlert, DatabaseBackup,
   ShieldHalf, HardDrive, Trash2, ArrowRightLeft, Briefcase, Sparkles, Hash, PackagePlus, RotateCcw,
-  ListChecks, Pencil, KeyRound, Eye, ClipboardList,
+  ListChecks, Pencil, KeyRound, Eye, ClipboardList, Camera, Workflow,
 } from "lucide-react";
 
 // Having view access to a tab is enough to add/edit everything in it, except
@@ -34,7 +34,17 @@ const FULL_CRUD_ENTRIES = [
   { key: "deliveryPartnerMaster", label: "Delivery Partner", group: "Master Data" },
   { key: "clientMaster",    label: "Client",          group: "Master Data" },
   { key: "carePackMaster",  label: "Care Pack",       group: "Master Data" },
-  { key: "users",           label: "User",            group: "Admin & Analytics" },
+  { key: "ecomSkuMaster",   label: "E-commerce SKU",  group: "Master Data" },
+  { key: "ecomUploads",     label: "E-commerce Upload", group: "Master Data" },
+  { key: "ecomShipments",   label: "E-commerce Order", group: "Master Data" },
+  { key: "ecomStockOut",    label: "E-commerce Stock Out", group: "Master Data" },
+  { key: "ecomReasons",     label: "E-commerce Reason", group: "Master Data" },
+  { key: "ecomCarrierStatus", label: "E-commerce Return Tracking Status", group: "Master Data" },
+  { key: "ecomPickList",    label: "E-commerce Pick List", group: "Master Data" },
+  { key: "ecomScan",        label: "E-commerce Scan", group: "Master Data" },
+  { key: "ecomReturns",     label: "E-commerce Return", group: "Master Data" },
+  { key: "stockTransfer",   label: "C-S Transfer",  group: "Master Data" },
+  { key: "users",          label: "User",            group: "Admin & Analytics" },
   { key: "emailAccounts",   label: "Email Account",   group: "Email" },
   { key: "emailTemplates",  label: "Email Template",  group: "Email" },
 ].map(({ key, label, group }) => ({ key: `allow_delete_${key}`, label: `Delete ${label}`, icon: Trash2, group }));
@@ -73,6 +83,7 @@ export const PERMISSIONS_LIST = [
   { id: "reports",            label: "System Reports",         icon: FileText },
   { id: "godownMaster",       label: "Godown Master",          icon: Database },
   { id: "godownTransfer",     label: "Godown Transfer",        icon: ArrowRightLeft },
+  { id: "stockTransfer",      label: "C-S Transfer (company to company)", icon: ArrowRightLeft },
   { id: "fbfFbaMaster",       label: "FBF/FBA Master",         icon: Database },
   { id: "fbfFbaManagement",   label: "FBF/FBA Stock",          icon: Database },
   { id: "companyMaster",      label: "Company Master",         icon: Building2 },
@@ -80,6 +91,18 @@ export const PERMISSIONS_LIST = [
   { id: "deliveryPartnerMaster", label: "Delivery Partners",   icon: Truck },
   { id: "clientMaster",       label: "Client Master",          icon: Users },
   { id: "carePackMaster",     label: "Care Pack Master",       icon: ShieldCheck },
+  { id: "ecomSkuMaster",      label: "E-commerce SKU Master",  icon: Tags },
+  { id: "ecomUploads",        label: "E-commerce Daily Uploads", icon: UploadCloud },
+  { id: "ecomShipments",      label: "E-commerce Shipments",   icon: Package },
+  { id: "ecomStockOut",       label: "E-commerce Stock Out",   icon: ArrowUpCircle },
+  { id: "ecomReasons",        label: "E-commerce Reason Master", icon: ListChecks },
+  { id: "ecomCarrierStatus",  label: "E-commerce Return Tracking Status", icon: ListChecks },
+  { id: "ecomPickList",       label: "E-commerce Pick List",   icon: ClipboardList },
+  { id: "ecomScan",           label: "E-commerce Scan",        icon: Barcode },
+  { id: "ecomReturns",        label: "E-commerce Returns",     icon: RotateCcw },
+  { id: "shopifyOrders",      label: "Shopify Orders",         icon: ShoppingCart },
+  { id: "shopifyCreateOrder", label: "Shopify: create orders by hand", icon: ShoppingCart },
+  { id: "orderTimeline",      label: "Order Timeline (all platforms)", icon: History },
   { id: "contracts",          label: "Contracts",              icon: UploadCloud },
   { id: "emailAccounts",      label: "Email Accounts",         icon: Mail },
   { id: "emailTemplates",     label: "Email Templates",        icon: FileText },
@@ -89,8 +112,18 @@ export const PERMISSIONS_LIST = [
   { id: "backupRestore",      label: "Backup & Restore",       icon: DatabaseBackup },
   { id: "rateLimitSettings",  label: "Rate Limiting",          icon: ShieldHalf },
   { id: "aiSettings",         label: "AI Settings",            icon: Sparkles },
+  { id: "loginOtpSettings",   label: "Login OTP Settings",     icon: KeyRound },
   { id: "googleDrive",        label: "Google Drive",           icon: HardDrive },
   { id: "deletedItems",       label: "Deleted Items",          icon: RotateCcw },
+  { id: "dataRetention",      label: "Data Retention (auto-delete)", icon: Trash2 },
+  { id: "auditTrail",         label: "Audit Trail (roles, users, settings)", icon: ShieldCheck },
+  { id: "stockAudit",         label: "Stock Audit (serial / non-serialized)", icon: History },
+  { id: "vendorLedger",       label: "Vendor Ledger",          icon: Receipt },
+  { id: "lowStockAlerts",     label: "Low Stock Alerts",       icon: ShieldAlert },
+  { id: "quotations",         label: "Quotations",             icon: FileText },
+  { id: "stockCheck",         label: "Stock Check (see which models are in stock)", icon: History },
+  { id: "stockCheckPrice",    label: "Stock Check: see the price WITHOUT tax", icon: Receipt },
+  { id: "stockCheckPriceTax", label: "Stock Check: see the price WITH tax", icon: Receipt },
   { id: "tasks",              label: "Tasks",                  icon: ListChecks },
   { id: "credentials",        label: "Credentials",            icon: KeyRound },
   { id: "dailyTasks",         label: "Daily Tasks",            icon: ClipboardList },
@@ -101,6 +134,7 @@ export const PERMISSIONS_LIST = [
   { id: "dash_myTasks",       label: "Dashboard: My Tasks",         icon: ListChecks },
   { id: "dash_mail",          label: "Dashboard: Mail Inbox",       icon: Mail },
   { id: "dash_contractGroups",label: "Dashboard: Contract Groups",  icon: Layers },
+  { id: "dash_bannerPhoto",   label: "Dashboard: Change banner photo", icon: Camera },
   { id: "dash_orders", label: "Dashboard: Orders card", icon: ShoppingCart },
   { id: "dash_dispatch", label: "Dashboard: Dispatched card", icon: Truck },
   { id: "dash_returns", label: "Dashboard: Returns card", icon: RotateCcw },
@@ -117,13 +151,14 @@ export const PERMISSIONS_LIST = [
 ];
 
 export const PERMISSION_GROUPS = [
-  { name: "Sales & Orders",   icon: ShoppingCart, color: "indigo",  permissions: ["orders", "billing", "dispatch", "installation", "stat_stock_out", "returns", "damage"] },
+  { name: "Sales & Orders",   icon: ShoppingCart, color: "indigo",  permissions: ["orders", "orderTimeline", "billing", "dispatch", "installation", "stat_stock_out", "returns", "damage"] },
   { name: "Master Data",      icon: Database,     color: "violet",  permissions: ["stat_category", "stat_brand", "stat_vendor", "stat_item", "stat_combo", "stat_mapping", "stat_unit", "godownMaster", "fbfFbaMaster", "companyMaster", "platformMaster", "deliveryPartnerMaster", "clientMaster", "carePackMaster"] },
-  { name: "Inventory",        icon: History,      color: "sky",     permissions: ["print_models", "print_serials", "warranty", "stat_stock_in", "stat_current_stock", "fbfFbaManagement", "godownTransfer"] },
-  { name: "Admin & Analytics",icon: BarChart3,    color: "emerald", permissions: ["dashboard", "notifications", "users", "roles", "userActivity", "reports", "contracts", "tasks", "credentials", "dailyTasks", "contractGroups"] },
-  { name: "Dashboard Widgets",icon: BarChart3,    color: "indigo",  permissions: ["dash_orders", "dash_dispatch", "dash_returns", "dash_stockIn", "dash_damaged", "dash_stockAvailable", "dash_duePayments", "dash_pendingBill", "dash_totalOrder", "dash_stockHealth", "dash_sales", "dash_godownStock", "dash_topCategory", "dash_myTasks", "dash_mail", "dash_contractGroups"] },
+  { name: "E-commerce",       icon: ShoppingCart, color: "rose",   permissions: ["ecomUploads", "ecomShipments", "ecomStockOut", "ecomPickList", "ecomScan", "ecomReturns", "ecomSkuMaster", "ecomReasons", "ecomCarrierStatus", "shopifyOrders"] },
+  { name: "Inventory",        icon: History,     color: "sky",     permissions: ["print_models", "print_serials", "warranty", "stat_stock_in", "stat_current_stock", "fbfFbaManagement", "godownTransfer", "stockTransfer", "stockAudit", "vendorLedger", "lowStockAlerts", "quotations"] },
+  { name: "Admin & Analytics",icon: BarChart3,    color: "emerald", permissions: ["dashboard", "notifications", "users", "roles", "userActivity", "auditTrail", "reports", "contracts", "tasks", "credentials", "dailyTasks", "contractGroups"] },
+  { name: "Dashboard Widgets",icon: BarChart3,    color: "indigo",  permissions: ["dash_orders", "dash_dispatch", "dash_returns", "dash_stockIn", "dash_damaged", "dash_stockAvailable", "dash_duePayments", "dash_pendingBill", "dash_totalOrder", "dash_stockHealth", "dash_sales", "dash_godownStock", "dash_topCategory", "dash_myTasks", "dash_mail", "dash_contractGroups", "dash_bannerPhoto"] },
   { name: "Email",            icon: Mail,         color: "amber",   permissions: ["emailAccounts", "emailTemplates", "emailInbox", "sentEmails"] },
-  { name: "System Admin",     icon: ShieldAlert,  color: "rose",    permissions: ["apiLogs", "backupRestore", "rateLimitSettings", "aiSettings", "googleDrive", "deletedItems"] },
+  { name: "System Admin",     icon: ShieldAlert,  color: "rose",    permissions: ["apiLogs", "backupRestore", "rateLimitSettings", "aiSettings", "loginOtpSettings", "googleDrive", "deletedItems", "dataRetention"] },
 ];
 
 // Order Processing, Billing, and Dispatch are the only tabs where view
@@ -141,6 +176,7 @@ export const PERMISSION_GROUPS = [
 // allow_delete_<key> checkbox. Checking one of these grants delete for that
 // specific non-Admin role instead of it being permanently impossible.
 const ADMIN_ONLY_DELETE_ENTRIES = [
+  { key: "allow_delete_orders",        label: "Delete Orders (before Billing)", icon: Trash2, group: "Orders" },
   { key: "allow_delete_returns",       label: "Delete Returns",           icon: Trash2, group: "Orders" },
   { key: "allow_delete_contracts",     label: "Delete Contracts",         icon: Trash2, group: "Admin & Analytics" },
   { key: "allow_delete_godownMaster",  label: "Delete Godown",            icon: Trash2, group: "Master Data" },
@@ -153,6 +189,7 @@ export const EDIT_PERMISSIONS = [
   { key: "allow_edit_order_processing", label: "Edit Orders",               icon: ShoppingCart, group: "Orders" },
   { key: "allow_edit_billing",          label: "Edit Billing",              icon: Receipt,      group: "Orders" },
   { key: "allow_edit_dispatch",         label: "Edit Dispatch",             icon: Truck,        group: "Orders" },
+  { key: "allow_approve_stock_transfer", label: "Approve C-S Transfers (receiving company)", icon: ArrowRightLeft, group: "Orders" },
   // Separate from the broad "Item Master" view permission (which already
   // covers editing variants/specs) — these two specifically gate the two
   // stock-adding actions inside a variant's row: registering serial numbers
@@ -195,13 +232,24 @@ export const EDIT_PERMISSIONS = [
   { key: "allow_view_all_daily_tasks",    label: "View Everyone's Daily Tasks",        icon: Eye,         group: "Admin & Analytics" },
   { key: "allow_manage_daily_task_setup", label: "Manage Daily Task Columns & Statuses", icon: ClipboardList, group: "Admin & Analytics" },
   { key: "allow_manage_credentials",    label: "Manage Credentials (Add/Edit/Delete)", icon: KeyRound,  group: "Admin & Analytics" },
+  // Contract Workflow: set up the stages (Workflow Setup) and use the admin controls on the board (hold, skip, reassign, extend,
+  // send back, cancel). Needs the "Contracts" view permission too, to see the board. Admin always can.
+  { key: "allow_manage_workflow",       label: "Manage Contract Workflow (stages, hold, skip, reassign...)", icon: Workflow, group: "Admin & Analytics" },
+  // Contract Groups: what a person with the "Contract Groups" view permission can DO in it. Admin always can.
+  { key: "allow_group_create",  label: "Contract Groups: create groups, add contracts, import", icon: Layers, group: "Admin & Analytics" },
+  { key: "allow_group_edit",    label: "Contract Groups: edit rows, percentages, name, columns, commission status", icon: Pencil, group: "Admin & Analytics" },
+  { key: "allow_group_exclude", label: "Contract Groups: leave a contract out / include it again", icon: Layers, group: "Admin & Analytics" },
+  { key: "allow_group_merge",   label: "Contract Groups: merge same-buyer groups", icon: Layers, group: "Admin & Analytics" },
+  { key: "allow_group_export",  label: "Contract Groups: export to Excel / download the template", icon: Layers, group: "Admin & Analytics" },
+  { key: "allow_group_delete",  label: "Contract Groups: delete a group", icon: Trash2, group: "Admin & Analytics" },
+  { key: "allow_group_payment", label: "Contract Groups: mark commission as paid, revert a payment", icon: Receipt, group: "Admin & Analytics" },
   ...MASTER_EDIT_ENTRIES,
   ...FULL_CRUD_ENTRIES,
   ...ADMIN_ONLY_DELETE_ENTRIES,
 ];
 
 export const INITIAL_FORM = {
-  username: "", password: "", roleId: "", fullName: "", email: "", phone: "",
+  username: "", password: "", roleId: "", fullName: "", email: "", phone: "", userType: "employee",
 };
 
 // No role names are predefined, so colors can't be keyed by a fixed list —

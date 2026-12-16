@@ -2,8 +2,10 @@ import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, hasAllCompaniesAccess } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
+import { ApiError } from "@/lib/auth";
 import {
-  authorizeGroups, scopeCompanyGuids, loadGroupOrThrow, loadCompanyNames, buildContractRows, buildOrderRows, insertRows, CONTRACT_COLS,
+  cleanReason, recordInclusion, authorizeGroups, scopeCompanyGuids, loadGroupOrThrow, loadCompanyNames, buildContractRows, buildOrderRows, insertRows, CONTRACT_COLS,
+  requireGroupFlag,
 } from "@/lib/contractGroupsHelpers";
 
 // Adds selected (suggested) contracts / orders into the group as snapshot rows.
@@ -13,7 +15,13 @@ export const POST = withErrorHandling(async (request, { params }) => {
   const { id } = await params;
   const group = await loadGroupOrThrow(id, user);
   const scope = [group.companyGuid];
-  const { contractGuids = [], orderGuids = [] } = await parseJsonBody(request);
+  const { contractGuids = [], orderGuids = [], reason } = await parseJsonBody(request);
+  // A contract that was left out of this group can only come back with a reason (it is written in the group's history).
+  const [wasOut] = [...contractGuids, ...orderGuids].length
+    ? await mysqlPool.query("SELECT sourceGuid, contractNumber FROM contract_group_removed WHERE groupGuid = ? AND sourceGuid IN (?)", [group.guid, [...contractGuids, ...orderGuids]])
+    : [[]];
+  if (wasOut.length && !cleanReason(reason)) throw new ApiError(400, "Give a reason for including this contract in the group again.");
+  requireGroupFlag(user, wasOut.length ? "allow_group_exclude" : "allow_group_create", wasOut.length ? "include a contract in the group again" : "add contracts to a group");
   const names = await loadCompanyNames();
   const scopeSql = "AND companyGuid IN (?)";
 
@@ -25,7 +33,7 @@ export const POST = withErrorHandling(async (request, { params }) => {
     const crossOk = hasAllCompaniesAccess(user);
     const [found] = await mysqlPool.query(
       `SELECT ${CONTRACT_COLS} FROM contracts WHERE isDeleted = 0 AND guid IN (?) ${crossOk ? "" : scopeSql}`,
-      crossOk ? [contractGuids] : [contractGuids, scope]
+      crossOk ? [contractGuids] : [contractGuids, [user.companyId]] // the group is shared; one company adds only its own contracts
     );
     // A contract can only live in one group.
     const [taken] = await mysqlPool.query(
@@ -44,6 +52,7 @@ export const POST = withErrorHandling(async (request, { params }) => {
   }
   const added = await insertRows(group.guid, rows);
   const sourceGuids = [...contractGuids, ...orderGuids];
+  for (const w of wasOut) await recordInclusion(group.guid, w.sourceGuid, { contractNumber: w.contractNumber, reason: cleanReason(reason), byName: user.fullName || user.username });
   if (sourceGuids.length > 0) await mysqlPool.query("DELETE FROM contract_group_removed WHERE groupGuid = ? AND sourceGuid IN (?)", [group.guid, sourceGuids]);
   return NextResponse.json({ message: skipped ? `Added (${skipped} skipped — already in another group)` : "Added", added, skipped });
 });

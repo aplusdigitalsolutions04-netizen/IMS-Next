@@ -7,8 +7,10 @@ import { legacyApi } from "@/lib/client/http";
 import PageHeader from "../common/PageHeader";
 import Pagination from "../common/Pagination";
 import { promptDeleteRemarks } from "@/lib/client/promptRemarks";
+import { useCanDelete } from "@/lib/client/useCanDelete";
 
 export default function ItemMaster() {
+  const canDelete = useCanDelete("item");
   const router = useNavigate();
   const [items, setItems] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -22,6 +24,10 @@ export default function ItemMaster() {
   const [itemName, setItemName] = useState("");
   const [itemCode, setItemCode] = useState("");
   const [hsnCode, setHsnCode] = useState("");
+  // GST % of the item. Items with the same HSN code share one: typing an HSN that others already have fills it (unless it was typed).
+  const [gstRate, setGstRate] = useState("");
+  const [gstTouched, setGstTouched] = useState(false);
+  const [gstHint, setGstHint] = useState("");
   const [unitId, setUnitId] = useState("");
   const [isTrackable, setIsTrackable] = useState(false);
   const [useSerialTab, setUseSerialTab] = useState(false);
@@ -116,6 +122,23 @@ export default function ItemMaster() {
     fetchBrandsForCategory(categoryId);
   }, [categoryId]);
 
+  // HSN typed (or changed): fetch the GST the other items with this code use and fill it, as long as the person has not typed a GST.
+  useEffect(() => {
+    const code = String(hsnCode || "").replace(/[\s.\-]/g, "");
+    if (gstTouched || code.length < 4) { if (code.length < 4) setGstHint(""); return undefined; }
+    let alive = true;
+    const t = setTimeout(() => {
+      legacyApi.get(`/Inventory/GetGstByHsn?hsn=${encodeURIComponent(code)}`)
+        .then((r) => {
+          if (!alive) return;
+          if (r.data?.gstRate != null) { setGstRate(String(r.data.gstRate)); setGstHint(`Filled from ${r.data.count} item${r.data.count === 1 ? "" : "s"} with the same HSN code`); }
+          else setGstHint("");
+        })
+        .catch(() => { /* a helper only */ });
+    }, 450);
+    return () => { alive = false; clearTimeout(t); };
+  }, [hsnCode, gstTouched]);
+
   const handleSaveItem = async () => {
     // Ensure unitId has a default if hidden and none selected
     let finalUnitId = unitId;
@@ -137,6 +160,7 @@ export default function ItemMaster() {
         ItemName: (itemName || "").trim(),
         ItemCode: (itemCode || "").trim(),
         HsnCode: (hsnCode || "").trim(),
+        GstRate: gstRate === "" ? null : gstRate,
         UnitId: finalUnitId,
         IsTrackable: isTrackable,
         UseSerialTab: useSerialTab,
@@ -145,7 +169,8 @@ export default function ItemMaster() {
       const res = await legacyApi.post("/Inventory/SaveOrUpdateItem", payload);
 
       if (res.data?.message === "Success") {
-        Swal.fire("Success", `Item ${itemId ? "updated" : "saved"} successfully`, "success");
+        const extra = res.data?.gstFilled > 0 ? ` GST ${res.data.gstRate}% was also filled for ${res.data.gstFilled} other item(s) with the same HSN code.` : res.data?.gstFromHsn ? ` GST ${res.data.gstRate}% was taken from the other items with this HSN code.` : "";
+        Swal.fire("Success", `Item ${itemId ? "updated" : "saved"} successfully.${extra}`, "success");
         resetForm();
         fetchItems();
       } else {
@@ -192,6 +217,9 @@ export default function ItemMaster() {
     setItemName(item.itemName || "");
     setItemCode(item.itemCode || "");
     setHsnCode(item.hsnCode || "");
+    setGstRate(item.gstRate != null ? String(Number(item.gstRate)) : "");
+    setGstTouched(item.gstRate != null);
+    setGstHint("");
     setUnitId(item.unitId || "");
     setIsTrackable(item.isTrackable);
     setUseSerialTab(!!item.useSerialTab);
@@ -204,6 +232,9 @@ export default function ItemMaster() {
     setItemName("");
     setItemCode("");
     setHsnCode("");
+    setGstRate("");
+    setGstTouched(false);
+    setGstHint("");
     setUnitId("");
     setIsTrackable(false);
     setUseSerialTab(false);
@@ -262,6 +293,21 @@ export default function ItemMaster() {
               className="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm text-slate-800 outline-none focus:border-indigo-500 shadow-sm"
               placeholder="Optional"
             />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-500 uppercase mb-2">GST %</label>
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              value={gstRate}
+              onChange={(e) => { setGstRate(e.target.value); setGstTouched(true); setGstHint(""); }}
+              onKeyDown={(e) => e.key === "Enter" && handleSaveItem()}
+              className="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-sm text-slate-800 outline-none focus:border-indigo-500 shadow-sm"
+              placeholder="e.g. 18"
+            />
+            {gstHint && <p className="mt-1 text-[11px] font-semibold text-emerald-600">{gstHint}</p>}
           </div>
           <div className="hidden">
             <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Unit <span className="text-red-500">*</span></label>
@@ -343,6 +389,7 @@ export default function ItemMaster() {
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase">Brand</th>
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase">Serial No</th>
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase">Code/HSN</th>
+                <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase">GST</th>
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase text-center w-32">Action</th>
               </tr>
             </thead>
@@ -364,6 +411,7 @@ export default function ItemMaster() {
                     )}
                   </td>
                   <td className="py-3 px-6 text-sm text-slate-500 text-xs">Code: {item.itemCode || '-'}<br />HSN: {item.hsnCode || '-'}</td>
+                  <td className="py-3 px-6 text-sm font-bold text-slate-700">{item.gstRate != null ? `${Number(item.gstRate)}%` : <span className="font-normal text-slate-300">-</span>}</td>
                   <td className="py-3 px-6">
                     <div className="flex items-center justify-center gap-2">
                       <button
@@ -374,11 +422,11 @@ export default function ItemMaster() {
                         <ListTree size={16} />
                       </button>
                       <button onClick={() => handleEdit(item)} className="p-2 text-indigo-600 hover:bg-indigo-100 rounded-lg"><Edit2 size={16} /></button>
-                      <button onClick={() => handleDeleteItem(item.itemId)} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><Trash2 size={16} /></button>
+                      {canDelete && <button onClick={() => handleDeleteItem(item.itemId)} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><Trash2 size={16} /></button>}
                     </div>
                   </td>
                 </tr>
-              )) : <tr><td colSpan="7" className="py-12 text-center text-sm font-medium text-slate-500">{tableLoading ? <Loader2 className="animate-spin inline mr-2" size={18} /> : "No items found"}</td></tr>}
+              )) : <tr><td colSpan="8" className="py-12 text-center text-sm font-medium text-slate-500">{tableLoading ? <Loader2 className="animate-spin inline mr-2" size={18} /> : "No items found"}</td></tr>}
             </tbody>
           </table>
         </div>

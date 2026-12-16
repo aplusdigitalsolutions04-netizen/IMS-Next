@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireAuth, requireCompany, authorizeMasterRead } from "@/lib/auth";
 import { withErrorHandling } from "@/lib/apiResponse";
+import { ensureGstColumn } from "@/lib/itemGst";
 
 export const GET = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
@@ -9,6 +10,7 @@ export const GET = withErrorHandling(async (request) => {
   requireAuth(user);
   requireCompany(user);
 
+  await ensureGstColumn();
   const { searchParams } = new URL(request.url);
   const page = parseInt(searchParams.get("page")) || 1;
   const limit = parseInt(searchParams.get("limit")) || 1000;

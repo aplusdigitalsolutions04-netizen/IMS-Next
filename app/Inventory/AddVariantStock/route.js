@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireAuth, requireCompany, requireEditPermission, ApiError } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
+import { logStock } from "@/lib/auditTrail";
 import { addNonSerializedBatch } from "@/lib/nonSerializedBatchHelpers";
 
 // Adds plain quantity stock directly against an Item Master variant — the
@@ -81,6 +82,10 @@ export const POST = withErrorHandling(async (request) => {
     });
 
     await conn.commit();
+    await logStock(request, user, {
+      action: "Stock added (Item Master)", itemVariantId, summary: `${quantity} pcs added at rate ${rate}`,
+      changes: [{ field: "quantity added", oldValue: "", newValue: String(quantity) }, { field: "purchase rate", oldValue: "", newValue: String(rate) }, ...(godownGuid ? [{ field: "godown", oldValue: "", newValue: String(godownGuid) }] : [])],
+    });
     return NextResponse.json({ message: "Success" });
   } catch (err) {
     await conn.rollback();

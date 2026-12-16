@@ -1,5 +1,7 @@
 "use client";
 // components/Installations.jsx
+import { parseReports } from "@/lib/installationReports";
+import InstallationEditFields from "@/components/installations/InstallationEditFields";
 import React, { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { printerService } from "@/lib/services/api";
 import { useToast } from "@/lib/client/ToastContext";
@@ -11,8 +13,11 @@ import {
     List, Table2, SortAsc, SortDesc, Eye, ChevronDown, Hash,
     Mail, Copy, MoreVertical, History, Printer, Zap, ArrowRight,
     ChevronLeft, ChevronRight, Filter, Layers, Activity, Target,
-    Box, FileText, ChevronUp
+    Box, FileText, ChevronUp, Plus, Trash2, Paperclip, Upload
 } from "lucide-react";
+import { parseInstallationExtras, extrasTotal } from "@/lib/client/installation";
+import FilterChips from "@/components/common/FilterChips";
+import EmptyState from "@/components/common/EmptyState";
 import { format, formatDistanceToNow, isToday, isTomorrow, isPast, differenceInDays, addDays } from "date-fns";
 
 // ── Batch Key Generator ──
@@ -370,6 +375,7 @@ const BatchTable = ({ batches, selectedIds, onSelect, onView, selectionMode, can
                     <thead>
                         <tr className="bg-slate-50 border-b border-slate-200">
                             {selectionMode && <th className="px-3 py-2 text-left w-10"><input type="checkbox" checked={allSel} onChange={() => allSel ? onSelect([], "set") : onSelect(allIds, "set")} className="w-3.5 h-3.5 rounded border-slate-300 text-indigo-600" /></th>}
+                            <th className="px-3 py-2 text-left font-bold text-slate-500 uppercase tracking-wider w-10">#</th>
                             <th className="px-3 py-2 text-left font-bold text-slate-500 uppercase tracking-wider">Type</th>
                             <th className="px-3 py-2 text-left font-bold text-slate-500 uppercase tracking-wider">Customer</th>
                             <th className="px-3 py-2 text-left font-bold text-slate-500 uppercase tracking-wider hidden md:table-cell">Product</th>
@@ -382,7 +388,7 @@ const BatchTable = ({ batches, selectedIds, onSelect, onView, selectionMode, can
                         </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                        {batches.map(batch => {
+                        {batches.map((batch, rowIdx) => {
                             const rep = batch.items[0];
                             const isBulk = batch.items.length > 1;
                             const bIds = batch.items.map(i => i.id);
@@ -392,6 +398,7 @@ const BatchTable = ({ batches, selectedIds, onSelect, onView, selectionMode, can
                             return (
                                 <tr key={batch.batchKey} onClick={() => !selectionMode && onView(batch)} className={`cursor-pointer transition-colors ${bSel ? "bg-indigo-50" : "hover:bg-slate-50"}`}>
                                     {selectionMode && <td className="px-3 py-2" onClick={e => e.stopPropagation()}><input type="checkbox" checked={bSel} onChange={() => bSel ? onSelect(bIds, "remove") : onSelect(bIds, "add")} className="w-3.5 h-3.5 rounded border-slate-300 text-indigo-600" /></td>}
+                                    <td className="px-3 py-2 text-slate-400 font-bold tabular-nums">{rowIdx + 1}</td>
                                     <td className="px-3 py-2">
                                         {isBulk ? <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-violet-50 text-violet-700 text-[10px] font-bold rounded"><Layers size={9} />Batch</span>
                                             : <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-indigo-50 text-indigo-700 text-[10px] font-bold rounded"><Box size={9} />Single</span>}
@@ -488,7 +495,10 @@ const getBatchFormDefaults = (item) => ({
     installationStatus: item?.installationStatus || "Pending",
     installationCharges: item?.installationCharges || "",
     installationRemarks: item?.installationRemarks || "",
-    scheduledDate: item?.scheduledDate ? format(new Date(item.scheduledDate), "yyyy-MM-dd") : ""
+    scheduledDate: item?.scheduledDate ? format(new Date(item.scheduledDate), "yyyy-MM-dd") : "",
+    installationIncluded: !!Number(item?.installationIncluded),
+    installationExtras: parseInstallationExtras(item?.installationExtras).map(e => ({ label: e.label || "", amount: e.amount ?? "" })),
+    installationReport: item?.installationReport || ""
 });
 
 const BatchDetailModal = ({ batch, isOpen, onClose, onSave, saving, notify, canManage }) => {
@@ -500,16 +510,35 @@ const BatchDetailModal = ({ batch, isOpen, onClose, onSave, saving, notify, canM
     const [expandedItems, setExpandedItems] = useState(false);
 
     const updateField = (f, v) => { setForm(p => ({ ...p, [f]: v })); setDirty(true); };
+    const [uploadingReport, setUploadingReport] = useState(false);
+    const updateExtra = (idx, key, value) => updateField("installationExtras", form.installationExtras.map((e, i) => (i === idx ? { ...e, [key]: value } : e)));
+    const uploadReport = async (file) => {
+        if (!file) return;
+        setUploadingReport(true);
+        try {
+            const filename = await printerService.uploadReport(file);
+            updateField("installationReport", filename);
+            notify("Report uploaded. Press Save to keep it.", "success");
+        } catch (err) { notify(err?.response?.data?.message || err.message || "Upload failed", "error"); }
+        finally { setUploadingReport(false); }
+    };
+    const openReport = (filename) => window.open((process.env.NEXT_PUBLIC_API_URL || "") + "/uploads/" + filename, "_blank", "noopener,noreferrer");
     const copyText = (text, label) => { navigator.clipboard.writeText(text); notify(`${label} copied!`, "success"); };
 
     if (!isOpen || !batch || !rep) return null;
     const totalCharges = batch.items.reduce((s, i) => s + Number(i.installationCharges || 0), 0);
+    // What this installation adds to the bill if it is marked "included": charge x items + the extra material / labour lines.
+    const formCharges = (Number(form.installationCharges) || 0) * batch.items.length;
+    const formExtras = extrasTotal(form.installationExtras);
+    const formTotal = formCharges + formExtras;
+    const savedExtras = parseInstallationExtras(rep.installationExtras);
 
     return (
-        <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 backdrop-blur-sm p-3 overflow-y-auto" onClick={onClose}>
-            <div className="bg-white w-full max-w-xl my-6 rounded-xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200" onClick={e => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm" onClick={onClose} data-no-drawer>
+            {/* Opens as a side drawer (same as the Billing / Dispatch order drawer) */}
+            <div className="bg-white ml-auto h-full w-full max-w-6xl shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-right duration-300" onClick={e => e.stopPropagation()}>
                 {/* Header */}
-                <div className="relative bg-gradient-to-br from-indigo-600 via-violet-600 to-purple-700 p-4 text-white">
+                <div className="relative shrink-0 bg-gradient-to-br from-indigo-600 via-violet-600 to-purple-700 p-4 text-white">
                     <div className="flex justify-between items-start">
                         <div className="flex items-start gap-3">
                             <div className="w-10 h-10 bg-white/20 backdrop-blur-sm rounded-xl flex items-center justify-center"><Wrench size={20} /></div>
@@ -528,7 +557,7 @@ const BatchDetailModal = ({ batch, isOpen, onClose, onSave, saving, notify, canM
                 </div>
 
                 {/* Tabs */}
-                <div className="border-b border-slate-200 bg-slate-50 px-4">
+                <div className="shrink-0 border-b border-slate-200 bg-slate-50 px-4">
                     <div className="flex gap-0.5">
                         {[
                             { id: "info", label: "Info", icon: FileText },
@@ -545,7 +574,7 @@ const BatchDetailModal = ({ batch, isOpen, onClose, onSave, saving, notify, canM
                 </div>
 
                 {/* Body */}
-                <div className="p-4 max-h-[50vh] overflow-y-auto">
+                <div className="p-4 flex-1 min-h-0 overflow-y-auto">
                     {tab === "info" && (
                         <div className="space-y-3">
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -572,6 +601,25 @@ const BatchDetailModal = ({ batch, isOpen, onClose, onSave, saving, notify, canM
                                     <h3 className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider mb-1 flex items-center gap-1"><MapPin size={10} /> Address</h3>
                                     <p className="text-xs text-slate-700">{rep.shippingAddress || <span className="text-slate-400 italic">No address</span>}</p>
                                 </div>
+                                {(totalCharges > 0 || savedExtras.length > 0 || rep.installationReport) && (
+                                    <div className="md:col-span-2 bg-white rounded-lg p-3 border border-slate-200">
+                                        <h3 className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-2 flex items-center gap-1"><IndianRupee size={10} /> Installation amount</h3>
+                                        <div className="space-y-1 text-xs text-slate-700">
+                                            {totalCharges > 0 && <div className="flex justify-between"><span>Installation charge{isBulk ? " (" + batch.items.length + " items)" : ""}</span><span className="font-bold">₹{totalCharges.toLocaleString("en-IN")}</span></div>}
+                                            {savedExtras.map((e, i) => <div key={i} className="flex justify-between"><span>{e.label}</span><span className="font-bold">₹{Number(e.amount || 0).toLocaleString("en-IN")}</span></div>)}
+                                            <div className="flex justify-between border-t border-slate-100 pt-1 mt-1">
+                                                <span className="font-bold">Total</span>
+                                                <span className="font-extrabold text-emerald-700">₹{(totalCharges + extrasTotal(savedExtras)).toLocaleString("en-IN")}</span>
+                                            </div>
+                                            <p className={"text-[11px] font-semibold " + (Number(rep.installationIncluded) ? "text-emerald-700" : "text-slate-500")}>
+                                                {Number(rep.installationIncluded) ? "Included: this amount is added to the order total in Billing." : "Excluded: not added to the order total."}
+                                            </p>
+                                        </div>
+                                        {parseReports(rep.installationReport).map((f, i) => (
+                                            <button key={f} type="button" onClick={() => openReport(f)} className="mt-2 mr-3 inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:underline"><Paperclip size={12} /> Installation report{parseReports(rep.installationReport).length > 1 ? " " + (i + 1) : ""}</button>
+                                        ))}
+                                    </div>
+                                )}
                             </div>
                             {isBulk && (
                                 <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -611,17 +659,17 @@ const BatchDetailModal = ({ batch, isOpen, onClose, onSave, saving, notify, canM
                                 <table className="w-full text-xs">
                                     <thead className="bg-slate-50 border-b border-slate-200">
                                         <tr>
-                                            
+                                            <th className="px-3 py-2 text-center font-bold text-slate-500 uppercase w-14">#</th>
                                             <th className="px-3 py-2 text-left font-bold text-slate-500 uppercase">Serial</th>
                                             <th className="px-3 py-2 text-left font-bold text-slate-500 uppercase">Model</th>
                                             <th className="px-3 py-2 text-center font-bold text-slate-500 uppercase">Status</th>
-                                            <th className="px-3 py-2 text-right font-bold text-slate-500 uppercase">₹</th>
+                                            <th className="px-3 py-2 text-right font-bold text-slate-500 uppercase">Charges (₹)</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
                                         {batch.items.map((item, idx) => (
                                             <tr key={idx} className="hover:bg-slate-50">
-                                                <td className="px-3 py-2 text-slate-400 font-bold">{idx + 1}</td>
+                                                <td className="px-3 py-2 text-center text-slate-400 font-bold">{idx + 1}</td>
                                                 <td className="px-3 py-2 font-mono text-slate-700">{item.serialValue || item.serialNumber || "N/A"}</td>
                                                 <td className="px-3 py-2 text-slate-600">{item.modelName}</td>
                                                 <td className="px-3 py-2 text-center"><StatusChip status={item.installationStatus} /></td>
@@ -645,46 +693,7 @@ const BatchDetailModal = ({ batch, isOpen, onClose, onSave, saving, notify, canM
                                     <span className="text-xs font-medium text-violet-700">Changes apply to all <strong>{batch.items.length} items</strong></span>
                                 </div>
                             )}
-                            <div className="bg-amber-50 rounded-lg p-3 border border-amber-200">
-                                <h3 className="text-[10px] font-bold text-amber-700 uppercase tracking-wider mb-2 flex items-center gap-1"><Zap size={10} /> Quick Status</h3>
-                                <div className="flex flex-wrap gap-1.5">
-                                    {["Pending", "Scheduled", "In Progress", "Completed", "Cancelled"].map(s => (
-                                        <button key={s} onClick={() => updateField("installationStatus", s)}
-                                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border-2 transition-all ${form.installationStatus === s
-                                                ? s === "Cancelled" ? "bg-rose-500 text-white border-rose-500 shadow" : "bg-indigo-600 text-white border-indigo-600 shadow"
-                                                : s === "Cancelled" ? "bg-white text-rose-600 border-rose-200 hover:border-rose-400" : "bg-white text-slate-600 border-slate-200 hover:border-indigo-400"}`}>
-                                            {s}
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                <FormField label="Technician Name" icon={User} value={form.technicianName} onChange={v => updateField("technicianName", v)} placeholder="Enter name" />
-                                <FormField label="Technician Contact" icon={Phone} type="tel" value={form.technicianContact} onChange={v => updateField("technicianContact", v)} placeholder="Enter phone" />
-                                <div>
-                                    <FormField label="Scheduled Date" icon={Calendar} type="date" value={form.scheduledDate} onChange={v => updateField("scheduledDate", v)} />
-                                    <div className="flex gap-1 mt-1.5">
-                                        {[{ label: "Today", days: 0 }, { label: "Tomorrow", days: 1 }, { label: "+7D", days: 7 }].map(d => (
-                                            <button key={d.label} type="button" onClick={() => updateField("scheduledDate", format(addDays(new Date(), d.days), "yyyy-MM-dd"))}
-                                                className="px-2 py-1 text-[10px] font-medium bg-slate-100 text-slate-600 rounded hover:bg-slate-200 transition-colors">{d.label}</button>
-                                        ))}
-                                    </div>
-                                </div>
-                                <div>
-                                    <FormField label={isBulk ? "Charges (per item)" : "Charges"} icon={IndianRupee} type="number" value={form.installationCharges} onChange={v => updateField("installationCharges", v)} placeholder="0" prefix="₹" />
-                                    <div className="flex gap-1 mt-1.5">
-                                        {[500, 1000, 1500, 2000].map(amt => (
-                                            <button key={amt} type="button" onClick={() => updateField("installationCharges", amt)}
-                                                className="px-2 py-1 text-[10px] font-medium bg-emerald-50 text-emerald-600 rounded hover:bg-emerald-100 border border-emerald-200 transition-colors">₹{amt}</button>
-                                        ))}
-                                    </div>
-                                </div>
-                                <div className="md:col-span-2">
-                                    <label className="flex items-center gap-1 text-xs font-medium text-slate-700 mb-1.5"><MessageSquare size={12} className="text-slate-400" />Remarks</label>
-                                    <textarea value={form.installationRemarks} onChange={e => updateField("installationRemarks", e.target.value)} placeholder="Add notes..." rows={2}
-                                        className="w-full border border-slate-200 rounded-lg p-2.5 text-xs focus:ring-2 focus:ring-indigo-200 focus:border-indigo-400 outline-none resize-none transition-all" />
-                                </div>
-                            </div>
+                            <InstallationEditFields form={form} updateField={updateField} itemCount={batch.items.length} item={rep} notify={notify} />
                         </div>
                     )}
 
@@ -733,7 +742,7 @@ const BatchDetailModal = ({ batch, isOpen, onClose, onSave, saving, notify, canM
                 </div>
 
                 {/* Footer */}
-                <div className="bg-slate-50 border-t border-slate-200 px-4 py-3 flex flex-col sm:flex-row justify-between items-center gap-3">
+                <div className="shrink-0 bg-slate-50 border-t border-slate-200 px-4 py-3 flex flex-col sm:flex-row justify-between items-center gap-3">
                     <div className="flex items-center gap-3 text-[10px] text-slate-500">
                         <span className="flex items-center gap-0.5"><Clock size={10} />Created: {rep.createdAt ? format(new Date(rep.createdAt), "dd MMM yy") : "N/A"}</span>
                         {rep.dispatchDate && <span className="flex items-center gap-0.5"><Truck size={10} />Dispatched: {format(new Date(rep.dispatchDate), "dd MMM yy")}</span>}
@@ -921,12 +930,11 @@ export default function Installations({ installations: propInstallations, stats:
                 <div className="p-4 border-b border-slate-100">
                     {stats && (
                         <div className="flex gap-2.5 overflow-x-auto pb-1 scrollbar-thin">
-                            <MetricCard icon={Layers} value={stats.total || 0} label="Total" color="slate" active={statusFilter === "All"} onClick={() => setStatusFilter("All")} />
+                            <MetricCard icon={Layers} value={stats.totalOrders || 0} label="Total Orders" color="slate" active={statusFilter === "All"} onClick={() => setStatusFilter("All")} />
+                            <MetricCard icon={Package} value={stats.totalItems || 0} label="Total Items" color="sky" />
                             <MetricCard icon={Clock} value={stats.pending || 0} label="Pending" color="amber" active={statusFilter === "Pending"} onClick={() => setStatusFilter("Pending")} />
-                            <MetricCard icon={Calendar} value={stats.scheduled || 0} label="Scheduled" color="sky" active={statusFilter === "Scheduled"} onClick={() => setStatusFilter("Scheduled")} />
-                            <MetricCard icon={PlayCircle} value={stats.inProgress || 0} label="In Progress" color="violet" active={statusFilter === "In Progress"} onClick={() => setStatusFilter("In Progress")} />
                             <MetricCard icon={CheckCircle} value={stats.completed || 0} label="Completed" color="emerald" active={statusFilter === "Completed"} onClick={() => setStatusFilter("Completed")} />
-                            <MetricCard icon={IndianRupee} value={`₹${Number(stats.totalCharges || 0).toLocaleString()}`} label="Revenue" color="indigo" subtitle="Total Charges" />
+                            <MetricCard icon={IndianRupee} value={`₹${Number(stats.revenue || 0).toLocaleString("en-IN")}`} label="Revenue" color="indigo" subtitle="Completed installations" />
                         </div>
                     )}
                 </div>
@@ -973,6 +981,14 @@ export default function Installations({ installations: propInstallations, stats:
                     </div>
                 </div>
             </div>
+
+            <FilterChips
+                onClearAll={() => { setSearch(""); setStatusFilter("All"); }}
+                chips={[
+                    search && { key: "search", label: "Search", value: search, onClear: () => setSearch("") },
+                    statusFilter !== "All" && { key: "status", label: "Status", value: statusFilter, onClear: () => setStatusFilter("All") },
+                ].filter(Boolean)}
+            />
 
             {/* Content */}
             {filteredBatches.length === 0 ? (

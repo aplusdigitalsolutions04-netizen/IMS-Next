@@ -1,4 +1,6 @@
 "use client";
+import { getPrefs } from "@/lib/client/preferences";
+import { usePersistedColumns } from "@/lib/client/usePersistedColumns";
 // ✅ OrderTracking Component (Comment updated to force Vite HMR cache clear)
 import React, { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import {
@@ -8,14 +10,16 @@ import {
   Calendar, IndianRupee, Loader2, Check, AlertTriangle,
   Sparkles, Phone, Send, FileCheck, Ban, PauseCircle, CheckSquare,
   List, Archive, Layers, Edit3, Wrench, UploadCloud, RotateCcw,
-  Hash, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, XCircle, Palette, Trash2, FileDown
+  Hash, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, XCircle, Palette, Trash2, FileDown, Mail, History, LayoutGrid, Table2
 } from "lucide-react";
+import api from "@/lib/client/apiClient";
 import ColumnPicker from "@/components/common/ColumnPicker";
 import FilterPicker from "@/components/common/FilterPicker";
 import axios from "axios";
 import Swal from "sweetalert2";
 import NewDispatch from "../newDispatch/NewDispatch";
 import { printerService } from "@/lib/services/api";
+import { isOrderDeletableStatus } from "@/lib/orderDeleteRules";
 import AppearanceModal from "@/components/common/AppearanceModal";
 
 import {
@@ -23,7 +27,7 @@ import {
   normalizeSerial, getBatchKey, getItemSerial,
   isItemReturned, calculateBatchFinancials,
   resolveDisplayStatus, safeFormatDate, isInstallationRequired, isHoldStatus,
-  getWarrantyExpiryDate,
+  getWarrantyExpiryDate, logisticsChipClass, statusAccentColor,
 } from "./helpers";
 import { StatusBadge, StatusTimeline } from "./parts";
 import { useToast } from "@/lib/client/ToastContext";
@@ -32,12 +36,16 @@ import { useRouter, useSearchParams } from "next/navigation";
 import ConfirmDraftModal from "./ConfirmDraftModal";
 import OrderExportModal from "./OrderExportModal";
 import DayFilterSelect from "@/components/common/DayFilterSelect";
+import FilterChips from "@/components/common/FilterChips";
+import EmptyState from "@/components/common/EmptyState";
+import { useDayFilterOptions } from "@/lib/client/dayFilter";
 import { getDayFilterRange, isWithinDayFilter } from "@/lib/client/dayFilter";
 import { ordersService } from "@/lib/services/ordersService";
 import { platformsService } from "@/lib/services/platformsService";
 import { contractsService } from "@/lib/services/contractsService";
 import { installationsService } from "@/lib/services/installationsService";
 import InstallationDetailsModal from "./InstallationDetailsModal";
+import Pagination from "@/components/common/Pagination";
 
 // #, Order ID, and Action stay pinned (always shown) — everything else here
 // can be hidden via the Columns picker in the table toolbar.
@@ -46,6 +54,7 @@ const TOGGLABLE_COLUMNS = [
   { key: "category", label: "Category" },
   { key: "items", label: "Items" },
   { key: "orderDate", label: "Order Date" },
+  { key: "enteredBy", label: "Entered / Dispatched By" },
   { key: "lastDelivery", label: "Last Delivery" },
   { key: "warranty", label: "Warranty Till" },
   { key: "gemUpload", label: "Upload on GeM" },
@@ -62,6 +71,7 @@ const FILTER_DEFS = [
   { key: "delivery", label: "Delivery Platform" },
   { key: "platform", label: "Platform" },
   { key: "category", label: "Category" },
+  { key: "mail", label: "Mail" },
 ];
 const SHOWN_FILTERS_KEY = "orderTracking.shownFilters";
 
@@ -97,11 +107,21 @@ export default function OrderTracking({
 }) {
   const [activeTab, setActiveTab] = useState("active"); // ✅ Updated: "active" | "hold" | "completed" | "cancelled"
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(20);
+  const [itemsPerPage, setItemsPerPage] = useState(25);
+  // My Preferences > rows per page
+  useEffect(() => { const n = Number(getPrefs().rowsPerPage); if ([10, 25, 50, 100].includes(n)) setItemsPerPage(n); }, []);
+  // My Preferences > the tab Order Processing opens on (a search from the header or a link that picks a tab is not affected: this runs once on opening)
+  useEffect(() => { const t = getPrefs().orderTab; if (t) setActiveTab(t); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [isCreating, setIsCreating] = useState(false);
   const [showExportPicker, setShowExportPicker] = useState(false);
+  // Cards view: the same table, drawn as one card per order. Nothing is removed; it is only a different look, saved per browser.
+  const [cardView, setCardView] = useState(() => { try { return typeof window !== "undefined" && localStorage.getItem("orderTracking.cardView") === "1"; } catch { return false; } });
+  const toggleCardView = () => setCardView((v) => { const n = !v; try { localStorage.setItem("orderTracking.cardView", n ? "1" : "0"); } catch {} return n; });
+  const ordersTableRef = useRef(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [dayFilter, setDayFilter] = useState(initialDayFilter);
+  // My Preferences > default time filter (a link that carries its own ?day= keeps that)
+  useEffect(() => { const d = getPrefs().dayFilter; if (d && initialDayFilter === "all") setDayFilter(d); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [customStart, setCustomStart] = useState(initialCustomStart);
   const [customEnd, setCustomEnd] = useState(initialCustomEnd);
   const [appearanceModalOpen, setAppearanceModalOpen] = useState(false);
@@ -113,25 +133,25 @@ export default function OrderTracking({
     setAppearanceItem(item);
     setAppearanceModalOpen(true);
   };
-  // Confirming a draft happens via View → Update Status → "Order Confirmed"
-  // (handleUpdateStatus below sets confirmDraftBatch directly when it
-  // detects that transition), not a standalone row button.
+  // Confirming a draft opens this popup two ways: the "Order Confirm" button in the Draft list's row, or
+  // View → Update Status → "Order Confirmed" (handleUpdateStatus below sets confirmDraftBatch when it
+  // detects that transition). Both end up in the same popup and the same confirm call.
   const [confirmDraftBatch, setConfirmDraftBatch] = useState(null);
-  const handleConfirmDraft = async (payload) => {
+  const handleConfirmDraft = async (payload, opts = {}) => {
     const orderGuid = confirmDraftBatch.items[0]?._orderId || confirmDraftBatch.items[0]?.orderId || confirmDraftBatch.id;
-    await ordersService.confirmDraftOrder(orderGuid, payload);
+    await ordersService.confirmDraftOrder(orderGuid, payload, opts);
     // Optimistic update — confirm replaces the draft's order_items rows with
     // new ones server-side, but until onRefresh's fetch lands, localOrders
     // still holds the old rows with status "Draft". Without this, the batch
     // stays stuck under the Draft tab (and missing from Active) until the
     // background refresh happens to complete.
     setLocalOrders((prev) =>
-      prev.map((o) => (String(o._orderId) === String(orderGuid) || String(o.id) === String(orderGuid)) ? { ...o, status: "Order Confirmed" } : o)
+      prev.map((o) => (String(o._orderId) === String(orderGuid) || String(o.id) === String(orderGuid)) ? { ...o, status: opts.sendToBilling ? "Send for Billing" : "Order Confirmed" } : o)
     );
     setConfirmDraftBatch(null);
     closeModal();
     if (onRefresh) await onRefresh();
-    showToast("Order confirmed and moved to active orders.", "success");
+    showToast(opts.sendToBilling ? "Order confirmed and sent to Billing." : "Order confirmed and moved to active orders.", "success");
   };
 
   // Saves the model/serial picks on a still-open Draft WITHOUT confirming it
@@ -154,6 +174,7 @@ export default function OrderTracking({
   const rowRefs = useRef({});
   const canCreateOrder = currentUser?.role === 'Admin' || !!currentUser?.allow_create_order;
   const canEditOrder = currentUser?.role === 'Admin' || !!currentUser?.allow_edit_order_processing;
+  const canDeleteOrder = currentUser?.role === 'Admin' || !!currentUser?.allow_delete_orders;
   const [modalOpen, setModalOpen] = useState(false);
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -203,6 +224,27 @@ export default function OrderTracking({
     return (batch.categories || []).includes(categoryFilter);
   };
 
+  // Mail filter: which orders have had mail sent / replied. Loaded once from /orders/mail-status.
+  const [mailFilter, setMailFilter] = useState("All"); // All | sent | none | replied | waiting
+  const [mailStatus, setMailStatus] = useState({});
+  const [mailPurposes, setMailPurposes] = useState([]); // purposes actually used on orders (from the server)
+  useEffect(() => {
+    let alive = true;
+    api.get("/orders/mail-status").then((r) => { if (alive) { setMailStatus(r.data?.data || {}); setMailPurposes(r.data?.purposes || []); } }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const batchMatchesMail = (batch) => {
+    if (mailFilter === "All") return true;
+    const it = (batch.items || []).find((i) => i.orderGuid || i._orderId);
+    const m = mailStatus[it?.orderGuid || it?._orderId] || { sent: 0, replied: 0 };
+    if (mailFilter === "sent") return m.sent > 0;
+    if (mailFilter === "none") return m.sent === 0;
+    if (mailFilter === "replied") return m.replied > 0;
+    if (mailFilter === "waiting") return m.sent > 0 && m.replied === 0;
+    if (mailFilter.startsWith("purpose:")) return (m.purposes || []).includes(mailFilter.slice(8));
+    return true;
+  };
+
   const [shownFilters, setShownFilters] = useState(() => new Set(FILTER_DEFS.map((f) => f.key)));
   // Restored after mount (not in the initializer) so server and client render the same first paint.
   useEffect(() => {
@@ -222,22 +264,27 @@ export default function OrderTracking({
     if (key === "delivery") setCourierFilter("All");
     if (key === "platform") setPlatformFilter("All");
     if (key === "category") setCategoryFilter("All");
+    if (key === "mail") setMailFilter("All");
   };
   const toggleFilterShown = (key) => {
     const next = new Set(shownFilters);
     if (next.has(key)) { next.delete(key); resetFilterValue(key); } else next.add(key);
     saveShownFilters(next);
   };
+  const dayOptionList = useDayFilterOptions();
+  const anyFilterOn = statusFilter !== "All" || dayFilter !== "all" || courierFilter !== "All" || platformFilter !== "All" || categoryFilter !== "All" || mailFilter !== "All";
+  const clearAllFilters = () => { FILTER_DEFS.forEach((f) => resetFilterValue(f.key)); setSearchTerm(""); };
   const filterIsActive = {
     status: statusFilter !== "All",
     date: dayFilter !== "all",
     delivery: courierFilter !== "All",
     platform: platformFilter !== "All",
     category: categoryFilter !== "All",
+    mail: mailFilter !== "All",
   };
 
   // ── Column visibility ──────────────────────────────────────────────────────
-  const [visibleCols, setVisibleCols] = useState(() => new Set(TOGGLABLE_COLUMNS.map((c) => c.key)));
+  const [visibleCols, setVisibleCols, resetCols] = usePersistedColumns("orderTracking", TOGGLABLE_COLUMNS.map((c) => c.key));
   const toggleCol = (key) =>
     setVisibleCols((prev) => {
       const next = new Set(prev);
@@ -396,6 +443,18 @@ export default function OrderTracking({
     setSavedContractOrderIds(new Set((Array.isArray(contracts) ? contracts : []).map((c) => c.contractNumber).filter(Boolean)));
   }, []);
 
+  // Cards need a caption on every value: copy each column heading onto the cells under it.
+  useEffect(() => {
+    const t = ordersTableRef.current;
+    if (!t) return;
+    const heads = [...t.querySelectorAll("thead th")].map((h) => (h.textContent || "").trim());
+    t.querySelectorAll("tbody tr").forEach((tr) => {
+      const cells = [...tr.children];
+      if (cells.some((c) => c.hasAttribute("colspan"))) return;
+      cells.forEach((c, i) => { if (heads[i]) c.setAttribute("data-label", heads[i]); });
+    });
+  });
+
   const toggleContractSelectMode = () => {
     if (!isContractSelectMode) loadSavedContractOrderIds();
     setIsContractSelectMode((prev) => !prev);
@@ -507,6 +566,7 @@ export default function OrderTracking({
           paymentAuthorityEmail: order.paymentAuthorityEmail,
           consigneeName: order.consigneeName,
           gstNumber: order.gstNumber,
+          orderRemarks: order.orderRemarks || "",
           orderDate: order.orderDate || order.dispatchDate,
           lastDeliveryDate: order.lastDeliveryDate,
           logisticsDispatchDate: order.logisticsDispatchDate,
@@ -657,6 +717,7 @@ export default function OrderTracking({
 
       if (!batchMatchesCourier(batch)) return false;
       if (!batchMatchesCategory(batch)) return false;
+      if (!batchMatchesMail(batch)) return false;
 
       return true;
     }).map(batch => {
@@ -665,7 +726,7 @@ export default function OrderTracking({
       if (activeTab === "returned") displayItems = batch.items.filter(i => isItemReturned(i, returns));
       return { ...batch, displayItems };
     });
-  }, [groupedBatches, searchTerm, statusFilter, activeTab, returns, platformFilter, courierFilter, categoryFilter, dayRange]);
+  }, [groupedBatches, searchTerm, statusFilter, activeTab, returns, platformFilter, courierFilter, categoryFilter, mailFilter, mailStatus, dayRange]);
 
   const courierOptions = useMemo(() => {
     const seen = new Map();
@@ -764,6 +825,33 @@ export default function OrderTracking({
     }
   };
 
+  // Several additional documents at once: rows = [{ name, file }]. A ZIP is just another file. Each row is its own upload, so one
+  // failure does not lose the others.
+  const handleUploadExtraDocs = async (rows) => {
+    if (!selectedBatch) return false;
+    const list = (rows || []).filter((r) => r.file);
+    if (!list.length) { showToast("Choose at least one file", "error"); return false; }
+    const targetItemId = selectedBatch.items[0]?.id;
+    if (!targetItemId) { showToast("Order item not found", "error"); return false; }
+    setUploadingExtraDoc(true);
+    let ok = 0;
+    const failed = [];
+    for (const r of list) {
+      const label = String(r.name || "").trim() || r.file.name.replace(/\.[^.]+$/, "");
+      try {
+        const result = await printerService.uploadOrderDocument(targetItemId, r.file, label);
+        setSelectedBatch((prev) => (prev ? { ...prev, documents: [...(prev.documents || []), { dispatchId: targetItemId, docType: label, filename: result.filename || r.file.name, createdAt: new Date().toISOString() }] } : prev));
+        ok += 1;
+      } catch (err) {
+        failed.push(`${label}: ${err.response?.data?.message || err.message}`);
+      }
+    }
+    setUploadingExtraDoc(false);
+    if (ok) { showToast(`${ok} document${ok > 1 ? "s" : ""} uploaded`, "success"); onRefresh?.(); }
+    if (failed.length) showToast(`Not uploaded - ${failed.join("; ")}`, "error");
+    return failed.length === 0;
+  };
+
   const handleDeleteExtraDoc = async (filename, docType) => {
     if (!filename) return;
     try {
@@ -775,6 +863,12 @@ export default function OrderTracking({
       showToast(`"${docType}" deleted`, "success");
       onRefresh?.();
     } catch (err) {
+      // "not found" means it is already deleted (e.g. an earlier click timed out but went through): just take it off the screen
+      if (err.response?.status === 404 || /not found/i.test(err.message || "")) {
+        setSelectedBatch(prev => prev ? ({ ...prev, documents: (prev.documents || []).filter(d => d.filename !== filename) }) : prev);
+        onRefresh?.();
+        return;
+      }
       showToast(err.message || "Failed to delete document", "error");
     }
   };
@@ -887,6 +981,41 @@ export default function OrderTracking({
       if (onRefresh) onRefresh();
     } catch (err) {
       showToast(err.response?.data?.message || err.message || "Failed to add serial", "error");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  // Adds a non-serialized item (model + quantity + price) to the order being edited - no serial involved.
+  const handleAddNonSerialItem = async (list) => {
+    if (!selectedBatch) return false;
+    const orderGuid = selectedBatch.items[0]?._orderId || selectedBatch.items[0]?.orderId;
+    if (!orderGuid) { showToast("Order not found", "error"); return false; }
+    setIsUpdating(true);
+    try {
+      const result = await printerService.addOrderItem(orderGuid, {
+        items: list.map((x) => ({ itemVariantId: x.itemVariantId, quantity: x.quantity, sellingPrice: x.sellingPrice ? Number(x.sellingPrice) : 0 })),
+        addedBy: currentUser?.username || "Unknown"
+      });
+      const newItems = result?.items || (result?.item ? [result.item] : []);
+      if (newItems.length) {
+        setLocalOrders(prev => [...prev, ...newItems]);
+        setSelectedBatch(prev => {
+          if (!prev) return prev;
+          const allItems = [...prev.items, ...newItems];
+          const f = calculateBatchFinancials(allItems, returns);
+          let newDisplayItems = allItems;
+          if (activeTab === "active" || activeTab === "hold") newDisplayItems = allItems.filter(i => !isItemReturned(i, returns));
+          return { ...prev, items: allItems, displayItems: newDisplayItems, financials: f };
+        });
+        setEditItems(prev => [...prev, ...newItems]);
+      }
+      showToast(newItems.length > 1 ? `${newItems.length} items added to order!` : "Item added to order!", "success");
+      if (onRefresh) onRefresh();
+      return true;
+    } catch (err) {
+      showToast(err.response?.data?.message || err.message || "Failed to add item", "error");
+      return false;
     } finally {
       setIsUpdating(false);
     }
@@ -1025,6 +1154,30 @@ export default function OrderTracking({
     }
   };
 
+  // Delete a whole order, allowed only while it is still in Order Processing (the server checks the same rule).
+  const handleDeleteOrder = async (batch) => {
+    const ids = (batch.items || []).map((i) => i.guid || i.id).filter(Boolean);
+    if (!ids.length) return;
+    const ask = await Swal.fire({
+      title: "Delete this order?",
+      html: "The order is removed and its stock goes back.<br/>This cannot be undone. Write the reason:",
+      input: "textarea", inputPlaceholder: "Reason for deleting", showCancelButton: true,
+      confirmButtonText: "Yes, delete", confirmButtonColor: "#dc2626",
+      inputValidator: (v) => (!v?.trim() ? "Write the reason." : null),
+    });
+    if (!ask.isConfirmed) return;
+    try {
+      const res = await printerService.deleteDispatch(ids, ask.value.trim(), currentUser?.username || "Unknown", false, true);
+      if (res?.results?.failed?.length) throw new Error(Object.values(res.results.errors || {})[0] || "Could not delete the order.");
+      const gone = new Set(ids.map(String));
+      setLocalOrders((prev) => prev.filter((o) => !gone.has(String(o.id))));
+      showToast("Order deleted", "success");
+      onRefresh?.();
+    } catch (err) {
+      showToast(err?.response?.data?.message || err.message || "Could not delete the order", "error");
+    }
+  };
+
   const handleRestoreBatch = useCallback(async (batch, shouldCloseModal = false) => {
     if (!isAdmin) {
       showToast("Only admin can restore cancelled orders.", "error");
@@ -1136,7 +1289,8 @@ export default function OrderTracking({
   const onRequestInstallation = () => setShowInstallationPrompt(true);
 
   const skipInstallationPrompt = async () => {
-    await handleToggleInstallation(true);
+    // opened again to edit an installation that is already required: closing it changes nothing
+    if (!isInstallationRequired(selectedBatch?.installationRequired)) await handleToggleInstallation(true);
     setShowInstallationPrompt(false);
   };
 
@@ -1154,6 +1308,7 @@ export default function OrderTracking({
       }) : prev);
       showToast("Installation details saved", "success");
       setShowInstallationPrompt(false);
+      onRefresh?.(); // the table shows the new technician / date at once, and the Installation page reads the same record
     } catch (err) {
       showToast(err.message || "Failed to save installation details", "error");
     } finally {
@@ -1161,31 +1316,49 @@ export default function OrderTracking({
     }
   };
 
-  const handleToggleGemUpload = async (value) => {
+  // Used by the Yes / No switch inside the order details and by the one in the table (pass that row's batch). Both read the same
+  // order data, so a change made in one place shows in the other.
+  // Installation status (Pending / Scheduled / In Progress / Completed / Cancelled) from the order details, same field as the Installation page.
+  const handleUpdateInstallationStatus = async (status) => {
     if (!selectedBatch) return;
+    setIsUpdating(true);
+    try {
+      await Promise.all(selectedBatch.items.map((item) => installationsService.updateInstallation(item.guid || item.id, { installationStatus: status })));
+      const ids = new Set(selectedBatch.items.map((i) => i.id));
+      setLocalOrders((prev) => prev.map((o) => (ids.has(o.id) ? { ...o, installationStatus: status } : o)));
+      setSelectedBatch((prev) => (prev ? { ...prev, installationStatus: status, items: prev.items.map((i) => ({ ...i, installationStatus: status })) } : prev));
+      showToast(`Installation status: ${status}`, "success");
+    } catch (err) {
+      showToast(err.response?.data?.message || err.message || "Failed to update installation status", "error");
+    } finally {
+      setIsUpdating(false);
+    }
+  };
+
+  const handleToggleGemUpload = async (value, batch = selectedBatch) => {
+    if (!batch) return;
     setIsUpdating(true);
     try {
       const newValue = value ? "Yes" : "No";
 
       await Promise.all(
-        selectedBatch.items.map((item) =>
+        batch.items.map((item) =>
           printerService.updateDispatch(item.guid || item.id, { gemBillUploaded: newValue })
         )
       );
 
       setLocalOrders((prev) =>
         prev.map((o) =>
-          selectedBatch.items.some((bi) => bi.id === o.id)
+          batch.items.some((bi) => bi.id === o.id)
             ? { ...o, gemBillUploaded: newValue }
             : o
         )
       );
 
-      setSelectedBatch((prev) => ({
-        ...prev,
-        gemBillUploaded: newValue,
-        items: prev.items.map((i) => ({ ...i, gemBillUploaded: newValue })),
-      }));
+      // the open details screen, when it is for the same order
+      setSelectedBatch((prev) => (prev && batch.items.some((bi) => prev.items.some((pi) => pi.id === bi.id))
+        ? { ...prev, gemBillUploaded: newValue, items: prev.items.map((i) => ({ ...i, gemBillUploaded: newValue })) }
+        : prev));
 
       showToast(`Upload on GeM marked as ${newValue}`, "success");
     } catch {
@@ -1276,6 +1449,7 @@ export default function OrderTracking({
             consigneeEmail: editFormData.consigneeEmail,
             consigneeName: editFormData.consigneeName,
             gstNumber: editFormData.gstNumber,
+            remarks: editFormData.remarks,
             orderDate: editFormData.orderDate,
             lastDeliveryDate: editFormData.lastDeliveryDate,
             gemOrderType: editFormData.gemOrderType,
@@ -1309,14 +1483,67 @@ export default function OrderTracking({
       setIsEditMode(false);
       setContractFile(null);
       setInvoiceFile(null);
+      // Stay on the order's details (do not close back to the list): show what was just saved straight away, then
+      // reopen the order from the refreshed data (see the effect after openModal) so totals and items are exact too.
+      const editedById = new Map(resolvedItems.map((it) => [String(it.id ?? it.guid), it]));
+      setSelectedBatch((prev) => prev ? ({
+        ...prev,
+        customerName: editFormData.customerName,
+        shippingAddress: editFormData.shippingAddress,
+        buyerAddress: editFormData.buyerAddress,
+        contactNumber: editFormData.contactNumber,
+        altContactNumber: editFormData.altContactNumber,
+        buyerEmail: editFormData.buyerEmail,
+        paymentAuthorityEmail: editFormData.paymentAuthorityEmail,
+        consigneeEmail: editFormData.consigneeEmail,
+        consigneeName: editFormData.consigneeName,
+        gstNumber: editFormData.gstNumber,
+        orderDate: editFormData.orderDate || prev.orderDate,
+        lastDeliveryDate: editFormData.lastDeliveryDate || prev.lastDeliveryDate,
+        gemOrderType: editFormData.gemOrderType,
+        bidNumber: editFormData.bidNumber,
+        invoiceNumber: editFormData.invoiceNumber,
+        invoiceDate: editFormData.invoiceDate || prev.invoiceDate,
+        warranty: editFormData.warranty,
+        orderRemarks: editFormData.remarks || "",
+        contractFilename: uploadedContractFilename,
+        invoiceFilename: uploadedInvoiceFilename,
+        items: prev.items.map((it) => {
+          const e = editedById.get(String(it.id ?? it.guid));
+          return e ? { ...it, sellingPrice: e.sellingPrice, warranty: e.warranty, remarks: e.remarks, quantity: e.quantity, serialValue: e.serialValue, serialNumber: e.serialValue || it.serialNumber } : it;
+        }),
+      }) : prev);
+      pendingReopenRef.current = String(selectedBatch.batchKey ?? selectedBatch.id);
       if (onRefresh) onRefresh();
-      closeModal();
     } catch (err) {
       console.error("Save failed:", err);
       showToast(err?.response?.data?.message || "Failed to save changes", "error");
     } finally {
       setIsUpdating(false);
     }
+  };
+
+  // Completed -> Payment Pending: the payment is taken back (kept in history), the order stays delivered.
+  const handleReversePayment = async () => {
+    if (!canEditPayment) { showToast("Only Admin or Accountant can change payments", "error"); return; }
+    const { value: reason, isConfirmed } = await Swal.fire({
+      title: "Move back to Payment Pending?",
+      text: "The recorded payment is taken back (kept in history) and the order goes to Payment Pending again.",
+      input: "text", inputPlaceholder: "Reason (required)", showCancelButton: true, confirmButtonText: "Move back",
+      inputValidator: (v) => (!String(v || "").trim() ? "Enter the reason" : undefined),
+    });
+    if (!isConfirmed) return;
+    setIsUpdating(true);
+    try {
+      const orderGuid = selectedBatch.items[0]?._orderId || selectedBatch.items[0]?.orderGuid;
+      await axios.post(`${API_BASE_URL}/api/orders/reverse-payment`, { orderGuid, reason }, getAuthHeaders());
+      showToast("The order is back in Payment Pending.", "success");
+      setLocalOrders((prev) => prev.map((o) => (selectedBatch.items.some((bi) => bi.id === o.id) ? { ...o, status: "Payment Pending", paymentReceivedDate: null, paymentReceivedAmount: null, utrId: null } : o)));
+      setSelectedBatch((prev) => ({ ...prev, status: "Payment Pending", paymentReceivedDate: null, paymentReceivedAmount: null, utrId: null, items: prev.items.map((i) => ({ ...i, status: "Payment Pending", paymentReceivedDate: null, paymentReceivedAmount: null, utrId: null })) }));
+      if (onRefresh) onRefresh();
+    } catch (error) {
+      showToast(error?.response?.data?.message || "Could not move the order back", "error");
+    } finally { setIsUpdating(false); }
   };
 
   const handleSavePaymentEdit = async () => {
@@ -1532,6 +1759,9 @@ export default function OrderTracking({
     }
   };
 
+  // Set after saving an edit: once the refreshed orders arrive, the open order is rebuilt from them (see below).
+  const pendingReopenRef = useRef(null);
+
   const openModal = useCallback((batch, opts = {}) => {
     const normalizedItems = (batch.items || []).map((item) => ({
       ...item,
@@ -1568,6 +1798,7 @@ export default function OrderTracking({
       consigneeEmail: batch.consigneeEmail || "",
       consigneeName: batch.consigneeName || "",
       gstNumber: batch.gstNumber || "",
+      remarks: batch.orderRemarks || "",
       orderDate: batch.orderDate ? new Date(batch.orderDate).toISOString().split('T')[0] : "",
       lastDeliveryDate: batch.lastDeliveryDate ? new Date(batch.lastDeliveryDate).toISOString().split('T')[0] : "",
       gemOrderType: batch.gemOrderType || "",
@@ -1596,6 +1827,20 @@ export default function OrderTracking({
     }
   }, [returns, router]);
 
+  // After an edit was saved: when the refreshed orders arrive, rebuild the open order from them (same order, no URL change).
+  useEffect(() => {
+    const key = pendingReopenRef.current;
+    if (!key) return;
+    const fresh = filteredBatches.find((b) => String(b.batchKey ?? b.id) === key);
+    if (!fresh) return;
+    pendingReopenRef.current = null;
+    // openModal(push:false) marks the URL entry as "not pushed by us"; it already is one, so keep how it was.
+    const u = orderUrlRef.current;
+    const wasPushed = u.pushed;
+    openModal(fresh, { push: false });
+    u.pushed = wasPushed;
+  }, [filteredBatches, openModal]);
+
   const closeModal = useCallback(() => {
     setModalOpen(false);
     setSelectedBatch(null);
@@ -1614,6 +1859,31 @@ export default function OrderTracking({
   // the page, refreshing (or a shared link) re-opens it, and any code path
   // that closes the order without touching the URL cleans the param up.
   useEffect(() => { modalOpenRef.current = modalOpen; }, [modalOpen]);
+
+  // Dispatch mails still waiting to be sent (client tracking / brand warranty), per order of the rows on this page.
+  const [mailCounts, setMailCounts] = useState({});
+  useEffect(() => {
+    const guids = [...new Set(currentBatches.map((b) => b.items?.[0]?._orderId).filter(Boolean))].slice(0, 500);
+    if (!guids.length) return undefined;
+    let alive = true;
+    api.get("/order-mail-tasks", { params: { counts: guids.join(",") } })
+      .then((r) => { if (alive) setMailCounts(r.data?.data || {}); })
+      .catch(() => { /* the badge is only a hint */ });
+    return () => { alive = false; };
+  }, [currentBatches]);
+  // ?confirmOrder=<order id> (from the Contract Workflow board): open the same Confirm Draft popup for that order
+  const confirmOrderParam = searchParams.get("confirmOrder");
+  const confirmOpenedRef = useRef(null);
+  useEffect(() => {
+    if (!confirmOrderParam || confirmOpenedRef.current === confirmOrderParam) return;
+    const target = groupedBatches.find((b) => String(b.items?.[0]?._orderId || b.items?.[0]?.orderId || b.id) === confirmOrderParam && b.status === "Draft");
+    if (!target) return;
+    confirmOpenedRef.current = confirmOrderParam;
+    setConfirmDraftBatch(target);
+    router.replace(listUrl(), { scroll: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [confirmOrderParam, groupedBatches]);
+
   useEffect(() => {
     const u = orderUrlRef.current;
     if (!orderParam) {
@@ -1746,7 +2016,7 @@ export default function OrderTracking({
               <Truck className="text-white" size={24} />
             </div>
             <div>
-              <h1 className="text-xl md:text-2xl font-bold text-slate-800">Order Processing</h1>
+              <h1 className="text-2xl font-extrabold tracking-tight text-slate-800">Order Processing</h1>
               <p className="text-sm text-slate-500">Track, manage and dispatch orders</p>
             </div>
           </div>
@@ -1838,7 +2108,7 @@ export default function OrderTracking({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="op-toolbar flex flex-wrap items-center gap-3">
           <div className="relative flex-1 min-w-[180px]">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
@@ -1848,6 +2118,9 @@ export default function OrderTracking({
               onChange={(e) => setSearchTerm(e.target.value)}
             />
           </div>
+
+          {/* search and the icon buttons stay on the first line; every filter dropdown goes on the next line, all the same size */}
+          <div className="op-toolbar-break" />
 
           {/* Only show status filter for active tab */}
           {activeTab === "active" && shownFilters.has("status") && (
@@ -1879,6 +2152,7 @@ export default function OrderTracking({
           )}
 
           {shownFilters.has("date") && (
+          <div className="op-filter-cell">
           <DayFilterSelect
             value={dayFilter}
             onChange={setDayFilter}
@@ -1887,6 +2161,7 @@ export default function OrderTracking({
             customEnd={customEnd}
             onCustomEndChange={setCustomEnd}
           />
+          </div>
           )}
 
           {shownFilters.has("delivery") && (
@@ -1930,6 +2205,26 @@ export default function OrderTracking({
               <option key={c} value={c}>{c}</option>
             ))}
             <option value="__none__">No category</option>
+          </select>
+          )}
+
+          {shownFilters.has("mail") && (
+          <select
+            className="border border-slate-200 bg-slate-50 px-4 py-2.5 rounded-xl text-sm outline-none cursor-pointer focus:ring-2 focus:ring-indigo-500 focus:bg-white font-medium min-w-[140px]"
+            value={mailFilter}
+            onChange={(e) => setMailFilter(e.target.value)}
+            title="Mails sent from this order"
+          >
+            <option value="All">All (mail)</option>
+            <option value="sent">Mail sent</option>
+            <option value="none">No mail sent</option>
+            <option value="replied">Got a reply</option>
+            <option value="waiting">Waiting for reply</option>
+            {mailPurposes.length > 0 && (
+              <optgroup label="Mail type">
+                {mailPurposes.map((p) => <option key={p.key} value={`purpose:${p.key}`}>{p.label}</option>)}
+              </optgroup>
+            )}
           </select>
           )}
 
@@ -1986,12 +2281,21 @@ export default function OrderTracking({
             <FileDown size={16} />
           </button>
 
+          <button
+            onClick={toggleCardView}
+            className={`flex items-center justify-center p-2.5 rounded-xl flex-shrink-0 ${cardView ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"}`}
+            title={cardView ? "Switch back to the table view" : "Show each order as a card"}
+          >
+            {cardView ? <Table2 size={16} /> : <LayoutGrid size={16} />}
+          </button>
+
           <ColumnPicker
             columns={TOGGLABLE_COLUMNS}
             visibleCols={visibleCols}
             onToggle={toggleCol}
             onSelectAll={selectAllCols}
             onClearAll={clearAllCols}
+            onReset={resetCols}
           />
 
           {canEditOrder && (
@@ -2006,6 +2310,19 @@ export default function OrderTracking({
             </button>
           )}
         </div>
+
+        <FilterChips
+          className="mt-3"
+          onClearAll={clearAllFilters}
+          chips={[
+            statusFilter !== "All" && { key: "status", label: "Status", value: FILTER_OPTIONS.find((o) => o.value === statusFilter)?.label || statusFilter, onClear: () => setStatusFilter("All") },
+            dayFilter !== "all" && { key: "date", label: "Date", value: dayFilter === "custom" ? [customStart, customEnd].filter(Boolean).join(" to ") || "Custom" : (dayOptionList.find((o) => o.key === dayFilter)?.label || dayFilter), onClear: () => resetFilterValue("date") },
+            courierFilter !== "All" && { key: "delivery", label: "Delivery", value: courierFilter === "__none__" ? "Not assigned" : (courierOptions.find((c) => c.key === courierFilter)?.label || courierFilter), onClear: () => setCourierFilter("All") },
+            platformFilter !== "All" && { key: "platform", label: "Platform", value: platformFilter, onClear: () => setPlatformFilter("All") },
+            categoryFilter !== "All" && { key: "category", label: "Category", value: categoryFilter === "__none__" ? "No category" : categoryFilter, onClear: () => setCategoryFilter("All") },
+            mailFilter !== "All" && { key: "mail", label: "Mail", value: ({ sent: "Mail sent", none: "No mail sent", replied: "Got a reply", waiting: "Waiting for reply" })[mailFilter] || (mailPurposes.find((p) => `purpose:${p.key}` === mailFilter)?.label) || mailFilter, onClear: () => setMailFilter("All") },
+          ].filter(Boolean)}
+        />
       </div>
 
       {showExportPicker && (
@@ -2063,7 +2380,7 @@ export default function OrderTracking({
         </div>
 
         <div className="overflow-x-auto min-h-[300px]">
-          <table className="w-full text-left">
+          <table ref={ordersTableRef} className={`w-full text-left ${cardView ? "op-cards" : ""}`}>
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200">
                 {isContractSelectMode && (
@@ -2086,6 +2403,7 @@ export default function OrderTracking({
                 {visibleCols.has("category") && <th className="p-4 text-xs uppercase tracking-wider text-slate-500 font-bold whitespace-nowrap">Category</th>}
                 {visibleCols.has("items") && <th className="p-4 text-xs uppercase tracking-wider text-slate-500 font-bold whitespace-nowrap text-center">Items</th>}
                 {visibleCols.has("orderDate") && <th className="p-4 text-xs uppercase tracking-wider text-slate-500 font-bold whitespace-nowrap text-center">Order Date</th>}
+                {visibleCols.has("enteredBy") && <th className="p-4 text-xs uppercase tracking-wider text-slate-500 font-bold whitespace-nowrap">Entered / Dispatched By</th>}
                 {visibleCols.has("lastDelivery") && <th className="p-4 text-xs uppercase tracking-wider text-slate-500 font-bold whitespace-nowrap text-center">Last Delivery</th>}
                 {visibleCols.has("warranty") && <th className="p-4 text-xs uppercase tracking-wider text-slate-500 font-bold whitespace-nowrap text-center">Warranty Till</th>}
                 {visibleCols.has("gemUpload") && <th className="p-4 text-xs uppercase tracking-wider text-slate-500 font-bold whitespace-nowrap text-center">Upload on GeM</th>}
@@ -2097,11 +2415,12 @@ export default function OrderTracking({
                   </th>
                 )}
                 {visibleCols.has("billing") && activeTab === "active" && <th className="p-4 text-xs uppercase tracking-wider text-slate-500 font-bold whitespace-nowrap text-center">Billing / Dispatch</th>}
+                {activeTab === "draft" && <th className="p-4 text-xs uppercase tracking-wider text-slate-500 font-bold whitespace-nowrap text-center">Order Confirm</th>}
                 {visibleCols.has("billing") && activeTab === "draft" && <th className="p-4 text-xs uppercase tracking-wider text-slate-500 font-bold whitespace-nowrap text-center">Billing</th>}
               </tr>
             </thead>
 
-            <tbody className="divide-y divide-slate-100">
+            <tbody key={`${activeTab}-${cardView ? "c" : "t"}`} className="ims-fade divide-y divide-slate-100">
               {currentBatches.length > 0 ? (
                 currentBatches.map((batch, index) => {
                   const showBillingBtn = batch.status === "Order Confirmed";
@@ -2172,6 +2491,8 @@ export default function OrderTracking({
                       key={batchKey}
                       style={{
                         "--row-opacity": intensity ? parseInt(intensity) / 100 : undefined,
+                        // colour of the stripe on this order's card (Cards view): the colour of the status shown for it
+                        "--op-accent": statusAccentColor(activeTab === "active" && representativeItem.logisticsStatus ? representativeItem.logisticsStatus : displayStatus),
                         backgroundColor: tagBgColor
                       }}
                       className={`group transition-all hover:shadow-md ${!tagBgColor ? (colorClass || (batch.rowColor && !batch.rowColor.includes('|') ? batch.rowColor : 'hover:bg-slate-50')) : ''} ${gemUploadOverdue && !tagBgColor ? "bg-red-100/70" :
@@ -2219,6 +2540,27 @@ export default function OrderTracking({
                             >
                               {isRestoringBatch ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />}
                               <span className="hidden sm:inline">{isRestoringBatch ? "Restoring" : "Restore"}</span>
+                            </button>
+                          )}
+
+                          {canDeleteOrder && !isCancelled && (activeTab === "active" || activeTab === "hold") && batch.activeItems.length > 0
+                            && batch.activeItems.every((i) => isOrderDeletableStatus(i.status) && !i.logisticsStatus && !i.trackingId) && (
+                            <button
+                              onClick={() => handleDeleteOrder(batch)}
+                              className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-400 hover:text-red-600 hover:border-red-200 transition-all shadow-sm"
+                              title="Delete this order (possible only before Billing)"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+
+                          {(batch.items?.[0]?._orderId || batch.items?.[0]?.orderId) && (
+                            <button
+                              onClick={() => router.push(`/orderTimeline/ims/${batch.items[0]._orderId || batch.items[0].orderId}`)}
+                              className="p-1.5 rounded-md bg-white border border-slate-200 text-slate-400 hover:text-cyan-600 hover:border-cyan-200 transition-all shadow-sm"
+                              title="History: who created / changed this order and when"
+                            >
+                              <History size={14} />
                             </button>
                           )}
 
@@ -2337,6 +2679,12 @@ export default function OrderTracking({
                       </td>
                       )}
 
+                      {visibleCols.has("enteredBy") && (
+                      <td className="p-4 text-xs text-slate-600 whitespace-nowrap">
+                        {batch.dispatchedBy || <span className="text-slate-300">—</span>}
+                      </td>
+                      )}
+
                       {visibleCols.has("lastDelivery") && (
                       <td className="p-4 text-center text-xs text-slate-600 font-mono">
                         {lastDeliveryFormatted || <span className="text-slate-300">—</span>}
@@ -2363,14 +2711,16 @@ export default function OrderTracking({
                       {visibleCols.has("gemUpload") && (
                       <td className="p-4 text-center">
                         {batch.firmName === "GeM" ? (
-                          <span className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold ${isGemUploadDone
-                              ? "bg-emerald-100 text-emerald-700"
-                              : gemUploadOverdue
-                                ? "bg-red-600 text-white animate-pulse"
-                                : "bg-slate-100 text-slate-500"
-                            }`}>
-                            {isGemUploadDone ? "Yes" : "No"}
-                          </span>
+                          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" onClick={(e) => e.stopPropagation()}>
+                            <button type="button" disabled={isUpdating || !canEditOrder || batch.isCancelled}
+                              onClick={() => { if (isGemUploadDone) handleToggleGemUpload(false, batch); }}
+                              title="Not uploaded on GeM yet"
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition disabled:cursor-not-allowed ${!isGemUploadDone ? (gemUploadOverdue ? "bg-red-600 text-white animate-pulse" : "bg-slate-600 text-white") : "text-slate-400 hover:text-slate-600"}`}>No</button>
+                            <button type="button" disabled={isUpdating || !canEditOrder || batch.isCancelled}
+                              onClick={() => { if (!isGemUploadDone) handleToggleGemUpload(true, batch); }}
+                              title="Uploaded on GeM"
+                              className={`px-2.5 py-1 rounded-md text-xs font-bold transition disabled:cursor-not-allowed ${isGemUploadDone ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-slate-600"}`}>Yes</button>
+                          </div>
                         ) : <span className="text-xs text-slate-300">—</span>}
                       </td>
                       )}
@@ -2414,7 +2764,7 @@ export default function OrderTracking({
                           <div className="flex flex-col gap-1">
                             <StatusBadge status={displayStatus} size="small" />
                             {representativeItem.logisticsStatus && (
-                              <span className="text-[10px] text-blue-600 font-bold bg-blue-50 px-1.5 py-0.5 rounded border border-blue-100 flex items-center gap-0.5 self-start">
+                              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border flex items-center gap-0.5 ${logisticsChipClass(representativeItem.logisticsStatus)} self-start`}>
                                 <Truck size={8} /> {representativeItem.logisticsStatus}
                               </span>
                             )}
@@ -2440,7 +2790,7 @@ export default function OrderTracking({
                         ) : (
                           <div className="flex flex-col gap-1 items-start">
                             {representativeItem.logisticsStatus ? (
-                              <span className="text-[10px] text-blue-600 font-bold bg-blue-50 px-1.5 py-0.5 rounded border border-blue-100 flex items-center gap-0.5">
+                              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border flex items-center gap-0.5 ${logisticsChipClass(representativeItem.logisticsStatus)}`}>
                                 <Truck size={8} /> {representativeItem.logisticsStatus}
                               </span>
                             ) : (
@@ -2449,6 +2799,11 @@ export default function OrderTracking({
                             {financials.replacedCount > 0 && (
                               <span className="text-[10px] text-indigo-600 font-bold bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-100 flex items-center gap-0.5">
                                 <RefreshCw size={8} /> Replaced
+                              </span>
+                            )}
+                            {mailCounts[batch.items?.[0]?._orderId] > 0 && (
+                              <span title="Dispatch mails are waiting. Open the order's Email tab, check the preview and send." className="text-[10px] text-amber-700 font-bold bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 flex items-center gap-0.5">
+                                <Mail size={8} /> {mailCounts[batch.items[0]._orderId]} mail{mailCounts[batch.items[0]._orderId] === 1 ? "" : "s"} to send
                               </span>
                             )}
                           </div>
@@ -2479,6 +2834,18 @@ export default function OrderTracking({
                         </td>
                       )}
 
+                      {activeTab === "draft" && (
+                        <td className="p-4 text-center">
+                          <button
+                            onClick={(e) => { e.stopPropagation(); setConfirmDraftBatch(batch); }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-100 font-bold text-xs transition-all whitespace-nowrap"
+                            title="Pick the models and serials and confirm this draft order"
+                          >
+                            <CheckCircle size={12} /> Confirm Order
+                          </button>
+                        </td>
+                      )}
+
                       {visibleCols.has("billing") && activeTab === "draft" && (
                         <td className="p-4 text-center">
                           <div className="flex flex-col items-center gap-1.5">
@@ -2505,33 +2872,15 @@ export default function OrderTracking({
                 })
               ) : (
                 <tr>
-                  <td colSpan="14" className="p-12 text-center">
-                    <Package size={48} className={`mx-auto mb-3 ${activeTab === "completed" ? "text-emerald-200" :
-                        activeTab === "cancelled" ? "text-red-200" :
-                          activeTab === "returned" ? "text-orange-200" :
-                            activeTab === "hold" ? "text-yellow-200" :
-                              "text-slate-200"
-                      }`} />
-                    <p className="text-slate-500 font-medium">
-                      {activeTab === "completed"
-                        ? "No completed orders found"
-                        : activeTab === "returned"
-                          ? "No returned orders"
-                          : activeTab === "cancelled"
-                            ? "No cancelled orders found"
-                            : activeTab === "hold"
-                              ? "No orders on hold"
-                              : activeTab === "draft"
-                                ? "No draft orders yet"
-                                : "No active orders found"}
-                    </p>
-                    <p className="text-sm text-slate-400">
-                      {activeTab === "hold"
-                        ? "Great! All orders are progressing normally"
-                        : activeTab === "draft"
-                          ? "Create one from a Contract to get started"
-                          : "Try different search criteria"}
-                    </p>
+                  <td colSpan="15" className="p-4 text-center">
+                    <EmptyState
+                      icon={Package}
+                      iconClass={activeTab === "completed" ? "text-emerald-300" : activeTab === "cancelled" ? "text-red-300" : activeTab === "returned" ? "text-orange-300" : activeTab === "hold" ? "text-yellow-300" : "text-slate-300"}
+                      title={activeTab === "completed" ? "No completed orders found" : activeTab === "returned" ? "No returned orders" : activeTab === "cancelled" ? "No cancelled orders found" : activeTab === "hold" ? "No orders on hold" : activeTab === "draft" ? "No draft orders yet" : "No active orders found"}
+                      hint={activeTab === "hold" ? "Great! All orders are progressing normally" : activeTab === "draft" ? "Create one from a Contract to get started" : "Try different search criteria"}
+                      actionLabel={anyFilterOn || searchTerm ? "Clear filters and search" : undefined}
+                      onAction={clearAllFilters}
+                    />
                   </td>
                 </tr>
               )}
@@ -2539,54 +2888,7 @@ export default function OrderTracking({
           </table>
         </div>
 
-        <div className={`flex flex-col sm:flex-row items-center justify-between px-4 py-3 border-t border-slate-200 gap-3 ${activeTab === "cancelled" ? "bg-red-50/30" :
-            activeTab === "completed" ? "bg-emerald-50/30" :
-              activeTab === "returned" ? "bg-orange-50/30" :
-                activeTab === "hold" ? "bg-yellow-50/30" :
-                  "bg-slate-50"
-          }`}>
-          <div className="text-xs text-slate-500 flex items-center gap-2">
-            <span>Showing <strong>{(currentPage - 1) * itemsPerPage + 1}</strong> to <strong>{Math.min(currentPage * itemsPerPage, filteredBatches.length)}</strong> of <strong>{filteredBatches.length}</strong> entries</span>
-            <select
-              className="border border-slate-200 rounded-lg p-1 text-xs focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
-              value={itemsPerPage}
-              onChange={(e) => {
-                setItemsPerPage(Number(e.target.value));
-                setCurrentPage(1);
-              }}
-            >
-              <option value={10}>10 per page</option>
-              <option value={20}>20 per page</option>
-              <option value={50}>50 per page</option>
-              <option value={100}>100 per page</option>
-            </select>
-          </div>
-          <div className="flex items-center gap-2">
-            <button onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))} disabled={currentPage === 1} className="p-1.5 rounded-lg hover:bg-white disabled:opacity-50 border border-transparent hover:border-slate-200"><ChevronLeft size={16} /></button>
-
-            <div className="flex items-center gap-1">
-              {[...Array(totalPages)].map((_, i) => {
-                const pageNum = i + 1;
-                if (pageNum === 1 || pageNum === totalPages || (pageNum >= currentPage - 1 && pageNum <= currentPage + 1)) {
-                  return (
-                    <button
-                      key={i}
-                      onClick={() => setCurrentPage(pageNum)}
-                      className={`w-7 h-7 flex items-center justify-center rounded-lg text-xs font-bold transition-all ${currentPage === pageNum ? "bg-indigo-600 text-white shadow-md shadow-indigo-100" : "text-slate-600 hover:bg-white hover:border-slate-200 border border-transparent"}`}
-                    >
-                      {pageNum}
-                    </button>
-                  );
-                } else if (pageNum === currentPage - 2 || pageNum === currentPage + 2) {
-                  return <span key={i} className="text-slate-400 text-xs">...</span>;
-                }
-                return null;
-              })}
-            </div>
-
-            <button onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))} disabled={currentPage === totalPages} className="p-1.5 rounded-lg hover:bg-white disabled:opacity-50 border border-transparent hover:border-slate-200"><ChevronRight size={16} /></button>
-          </div>
-        </div>
+        <Pagination currentPage={currentPage} pageSize={itemsPerPage} totalRecords={filteredBatches.length} onPageChange={setCurrentPage} onPageSizeChange={(n) => { setItemsPerPage(n); setCurrentPage(1); }} />
       </div>
 
       {isContractSelectMode && selectedContractBatchKeys.length > 0 && (
@@ -2614,8 +2916,8 @@ export default function OrderTracking({
             currentUser, editFormData, editItems, extraDocCustomLabel, extraDocFile,
             extraDocInputRef, extraDocType, handleDeleteExtraDoc, handleRemoveSerial,
             handleReplaceExtraDoc, handleReplaceStandardDoc, handleReplaceSerial,
-            handleRestoreBatch, handleSaveEdits, handleSavePaymentEdit, handleSaveItemWarrantyDate,
-            handleToggleInstallation, onRequestInstallation, handleToggleGemUpload, handleUpdateStatus, handleUploadExtraDoc,
+            handleRestoreBatch, handleSaveEdits, handleSavePaymentEdit, handleReversePayment, handleSaveItemWarrantyDate,
+            handleToggleInstallation, onRequestInstallation, handleToggleGemUpload, handleUpdateStatus, handleUpdateInstallationStatus, handleUploadExtraDocs, handleUploadExtraDoc,
             handleViewDocument, isAdmin, isEditMode, isEditingPayment, isSupervisor, showToast,
             isUpdating, localSerials, localModels, modalDetailTab, newStatus, paymentEditForm,
             replaceWithSerialId, replacingItemId, restoringBatchKey, returns,
@@ -2625,7 +2927,7 @@ export default function OrderTracking({
             setPaymentEditForm, setReplaceWithSerialId, setReplacingItemId,
             setTrackingId, trackingId, uploadingContract, uploadingInvoice, uploadingExtraDoc,
             isAddingSerial, setIsAddingSerial, newSerialToAdd, setNewSerialToAdd,
-            newItemSellingPrice, setNewItemSellingPrice, handleAddSerial,
+            newItemSellingPrice, setNewItemSellingPrice, handleAddSerial, handleAddNonSerialItem,
           }}
         />
       )}
@@ -2636,6 +2938,7 @@ export default function OrderTracking({
           onClose={skipInstallationPrompt}
           onSave={saveInstallationDetails}
           saving={savingInstallationDetails}
+          notify={showToast}
         />
       )}
       <AppearanceModal

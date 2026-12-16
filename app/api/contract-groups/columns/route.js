@@ -3,11 +3,12 @@ import { randomUUID } from "crypto";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, ApiError } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
-import { authorizeGroups } from "@/lib/contractGroupsHelpers";
+import { authorizeGroups, requireGroupFlag } from "@/lib/contractGroupsHelpers";
 
 export const POST = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   await authorizeGroups(user);
+  requireGroupFlag(user, "allow_group_edit", "change the group columns");
   const { label, type = "text", options } = await parseJsonBody(request);
   const cleanLabel = String(label || "").trim();
   if (!cleanLabel) throw new ApiError(400, "Column name is required.");
@@ -23,6 +24,7 @@ export const POST = withErrorHandling(async (request) => {
 export const DELETE = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   await authorizeGroups(user);
+  requireGroupFlag(user, "allow_group_edit", "change the group columns");
   const guid = new URL(request.url).searchParams.get("guid");
   if (!guid) throw new ApiError(400, "Column guid is required.");
   await mysqlPool.query("UPDATE contract_group_columns SET isActive = 0 WHERE guid = ?", [guid]);

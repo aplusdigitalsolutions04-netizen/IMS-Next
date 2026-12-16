@@ -3,6 +3,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, authorizeOrdersRequest, requireAuth, requireCompany, ApiError } from "@/lib/auth";
 import { createNotification } from "@/lib/notifications";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
+import { recordOrderEvent } from "@/lib/orderEvents";
 
 export const PUT = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
@@ -22,6 +23,7 @@ export const PUT = withErrorHandling(async (request) => {
 
     await mysqlPool.query("UPDATE orders SET status=?, remarks=?, freightCharges=0 WHERE guid=? AND companyGuid=?", ["Send for Billing", remarks, orderGuid, user.companyId]);
     await mysqlPool.query("UPDATE order_logistics SET logisticsStatus=NULL, trackingId=NULL, courierPartner=NULL WHERE orderGuid=? AND companyGuid=?", [orderGuid, user.companyId]);
+    recordOrderEvent({ companyGuid: user.companyId, orderGuid, actor: user.username || user.fullName, type: "sent_back", title: "Sent back to billing", detail: remarks || null });
 
     if (!notified.has(orderId)) {
       notified.add(orderId);

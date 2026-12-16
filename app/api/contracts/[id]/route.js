@@ -1,3 +1,4 @@
+import { ensureContractPaymentAuthority } from "@/lib/contractPayAuth";
 import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, authorizeReadWrite, requireCompany, requirePermission, ApiError } from "@/lib/auth";
@@ -9,7 +10,7 @@ const EDITABLE_FIELDS = [
   "bidNumber", "contractNumber", "generatedDate", "buyerContact", "products", "buyerEmail", "buyerGstin",
   "buyerAddress", "deliveryStartAfter", "deliveryCompletedBy", "deliveryInstructions", "ministry", "department", "organisation",
   "officeZone", "sellerCompany", "sellerContact", "sellerGstin", "consigneeDesignation", "consigneeEmail",
-  "consigneeContact", "consigneeAddress", "status", "cancelReason", "cancelRemarks",
+  "consigneeContact", "consigneeAddress", "paymentAuthorityEmail", "status", "cancelReason", "cancelRemarks",
 ];
 
 // See the matching comment in app/api/contracts/route.js — this was
@@ -54,6 +55,7 @@ const ORDER_SYNC_FIELDS = {
   buyerEmail: "buyerEmail",
   buyerGstin: "gstNumber",
   consigneeEmail: "consigneeEmail",
+  paymentAuthorityEmail: "paymentAuthorityEmail",
   consigneeAddress: "shippingAddress",
   bidNumber: "bidNumber",
 };
@@ -81,6 +83,7 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   requireCompany(user);
   requirePermission(user, "contracts", "You do not have permission to access contracts.");
   authorize(user, "PUT");
+  await ensureContractPaymentAuthority();
   const { id } = await params;
   const body = await parseJsonBody(request);
 
@@ -98,6 +101,11 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   }
 
   const isCancelling = updates.includes("status") && body.status === "Cancelled";
+  if (isCancelling) {
+    if (!String(body.cancelReason || "").trim()) throw new ApiError(400, "Choose a reason for cancelling the contract.");
+    // "Other ..." is not a reason by itself: it has to be written
+    if (/^other/i.test(String(body.cancelReason).trim()) && !String(body.cancelRemarks || "").trim()) throw new ApiError(400, "You chose Other: write the reason in the remarks.");
+  }
 
   const conn = await mysqlPool.getConnection();
   try {
@@ -171,6 +179,14 @@ export const DELETE = withErrorHandling(async (request, { params }) => {
       [id, user.companyId]
     );
     if (!current) throw new ApiError(404, "Contract not found");
+
+    // in a Contract Group that already has a paid contract: kept
+    const [lockedIn] = await conn.query(
+      `SELECT g.name FROM contract_group_rows r JOIN contract_groups g ON g.guid = r.groupGuid
+        WHERE r.sourceType = 'contract' AND r.sourceGuid = ? AND g.isDeleted = 0
+          AND EXISTS (SELECT 1 FROM contract_group_rows p WHERE p.groupGuid = g.guid AND p.sourceGuid = r.sourceGuid AND p.paymentGuid IS NOT NULL) LIMIT 1`, [id]
+    ).catch(() => [[]]);
+    if (lockedIn.length) throw new ApiError(409, `This contract is in the group "${lockedIn[0].name}", where it is already paid, so it cannot be deleted.`);
 
     const linkedOrder = await findLinkedOrder(conn, current.contractNumber, user.companyId);
     if (linkedOrder) {

@@ -7,7 +7,7 @@ export const GET = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   requireAuth(user);
 
-  const config = getConfig();
+  const config = await getConfig();
   const cachedAuth = getCachedAuth();
   return NextResponse.json({
     authMode: config.apiToken ? "token" : "login",

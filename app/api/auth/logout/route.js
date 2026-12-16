@@ -3,6 +3,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireAuth } from "@/lib/auth";
 import { logUserActivity } from "@/lib/helpers";
 import { withErrorHandling } from "@/lib/apiResponse";
+import { clearFileCookie } from "@/lib/fileSession";
 
 export const POST = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
@@ -15,5 +16,5 @@ export const POST = withErrorHandling(async (request) => {
     [{ field: "session", newValue: "Ended" }],
     request.headers.get("x-forwarded-for") || null
   );
-  return NextResponse.json({ message: "Logged out successfully." });
+  return clearFileCookie(NextResponse.json({ message: "Logged out successfully." }), request);
 });

@@ -10,9 +10,11 @@ export default function UnitMaster() {
       title="Unit Master"
       subtitle="Manage units of measurement (PCS, PKT, CTN)"
       entityLabel="Unit"
+      searchable
       listEndpoint="/Inventory/GetUnitList"
       saveEndpoint="/Inventory/SaveOrUpdateUnit"
       deleteEndpoint="/Inventory/DeleteUnit"
+      deleteKey="unit"
       idKey="unitId"
       requiredMessage="Unit name and base quantity are required"
       validate={(values) => Boolean((values.name || "").trim() && values.baseQty)}

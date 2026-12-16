@@ -2,6 +2,17 @@
 import React, { useEffect, useState } from "react";
 import { ListChecks, AlertTriangle, Clock, ChevronRight, CheckCircle2 } from "lucide-react";
 import { tasksService } from "@/lib/services/tasksService";
+import WidgetShell, { WidgetSkeleton, WidgetRow, Chip } from "@/components/dashboard/WidgetShell";
+
+// Highlight a task whose deadline is within the next 2 days (and not yet past, not done).
+const SOON_MS = 2 * 86400000;
+const isDueSoon = (t) => {
+  if (!t || t.isDone || t.effectiveStatus === "Overdue" || !t.deadline) return false;
+  const d = new Date(String(t.deadline).replace(" ", "T"));
+  if (isNaN(d.getTime())) return false;
+  const left = d.getTime() - Date.now();
+  return left > 0 && left <= SOON_MS;
+};
 
 const fmtDeadline = (v) => {
   if (!v) return null;
@@ -28,61 +39,58 @@ export default function MyTasksWidget({ onNavigate }) {
   }, []);
 
   if (loading) {
-    return <div className="bg-white rounded-xl border border-slate-200/60 shadow-sm p-4 h-[88px] animate-pulse" />;
+    return <WidgetSkeleton />;
   }
   if (failed) return null;
 
   // isDone comes from the Status master's "terminal" flag (not a hardcoded "Done").
   const open = tasks.filter((t) => !t.isDone);
   const overdueCount = open.filter((t) => t.effectiveStatus === "Overdue").length;
-  const shown = open.slice(0, 5);
+  const soonCount = open.filter(isDueSoon).length;
+  // most urgent first: overdue, then due within 2 days, then the rest
+  const rank = (t) => (t.effectiveStatus === "Overdue" ? 0 : isDueSoon(t) ? 1 : 2);
+  const shown = [...open].sort((a, b) => rank(a) - rank(b)).slice(0, 5);
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200/60 shadow-sm p-4">
-      <div className="flex items-center justify-between mb-3 gap-2">
-        <h3 className="text-xs font-black text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
-          <ListChecks size={14} className="text-indigo-500" /> My Tasks
-          {open.length > 0 && (
-            <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-full px-2 py-0.5 normal-case tracking-normal">{open.length} pending</span>
-          )}
-          {overdueCount > 0 && (
-            <span className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-100 rounded-full px-2 py-0.5 normal-case tracking-normal">{overdueCount} overdue</span>
-          )}
-        </h3>
-        <button onClick={() => onNavigate("tasks")} className="text-[11px] font-bold text-indigo-600 hover:underline flex items-center gap-0.5">
-          View all <ChevronRight size={12} />
-        </button>
-      </div>
-
+    <WidgetShell
+      icon={ListChecks}
+      tone="indigo"
+      title="My Tasks"
+      chips={<>
+        {open.length > 0 && <Chip>{open.length} pending</Chip>}
+        {overdueCount > 0 && <Chip tone="rose">{overdueCount} overdue</Chip>}
+        {soonCount > 0 && <Chip tone="amber">{soonCount} due soon</Chip>}
+      </>}
+      actionLabel="View all"
+      onAction={() => onNavigate("tasks")}
+    >
       {shown.length === 0 ? (
-        <div className="flex items-center gap-2 px-3 py-3 rounded-lg bg-emerald-50 border border-emerald-100 text-xs font-semibold text-emerald-700">
-          <CheckCircle2 size={14} className="shrink-0" /> You&apos;re all caught up — no pending tasks.
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-100 bg-emerald-50 px-3.5 py-3 text-xs font-semibold text-emerald-700">
+          <CheckCircle2 size={15} className="shrink-0" /> You&apos;re all caught up — no pending tasks.
         </div>
       ) : (
         <div className="space-y-2">
           {shown.map((t) => {
             const overdue = t.effectiveStatus === "Overdue";
+            const soon = isDueSoon(t);
             return (
-              <button
-                key={t.guid}
-                onClick={() => onNavigate("tasks")}
-                className={`w-full text-left flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-semibold border ${overdue ? "bg-rose-50 border-rose-200 text-rose-700" : "bg-slate-50 border-slate-200 text-slate-700"} hover:opacity-80 transition-opacity`}
-              >
-                <span className="truncate flex items-center gap-1.5">
-                  {overdue ? <AlertTriangle size={12} className="shrink-0" /> : <Clock size={12} className="shrink-0 text-slate-400" />}
-                  {t.title}
+              <WidgetRow key={t.guid} state={overdue ? "late" : soon ? "soon" : "normal"} onClick={() => onNavigate("tasks")}>
+                <span className="flex min-w-0 items-center gap-2">
+                  {overdue ? <AlertTriangle size={14} className="shrink-0" /> : <Clock size={14} className={`shrink-0 ${soon ? "text-amber-600" : "text-slate-400"}`} />}
+                  <span className="truncate">{t.title}</span>
                 </span>
-                {t.deadline && <span className="shrink-0">{fmtDeadline(t.deadline)}</span>}
-              </button>
+                {t.deadline && <span className="shrink-0 rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-bold">{fmtDeadline(t.deadline)}</span>}
+              </WidgetRow>
             );
           })}
           {open.length > shown.length && (
-            <button onClick={() => onNavigate("tasks")} className="w-full text-center text-[11px] font-bold text-slate-400 hover:text-indigo-600 pt-1">
+            <button type="button" onClick={() => onNavigate("tasks")} className="w-full pt-1 text-center text-[11px] font-bold text-slate-400 transition-colors hover:text-indigo-600">
               +{open.length - shown.length} more
             </button>
           )}
         </div>
       )}
-    </div>
+    </WidgetShell>
   );
+
 }

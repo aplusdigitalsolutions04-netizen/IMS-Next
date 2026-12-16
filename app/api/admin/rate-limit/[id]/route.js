@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requirePermission, ApiError } from "@/lib/auth";
+import { logAudit } from "@/lib/auditTrail";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { invalidateRulesCache } from "@/lib/rateLimiter";
 
@@ -15,6 +16,7 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   if (!Number.isFinite(windowNum) || windowNum < 1000) throw new ApiError(400, "Window must be at least 1000ms.");
   if (!Number.isFinite(maxNum) || maxNum < 1) throw new ApiError(400, "Max requests must be at least 1.");
 
+  const [[beforeRule]] = await mysqlPool.query("SELECT ruleKey, windowMs, maxRequests FROM rate_limit_rules WHERE guid = ?", [id]);
   const [result] = await mysqlPool.query(
     "UPDATE rate_limit_rules SET windowMs = ?, maxRequests = ?, updatedBy = ? WHERE guid = ?",
     [windowNum, maxNum, user.username || user.email || "Admin", id]
@@ -26,5 +28,10 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   // the very next request instead of waiting out that window.
   invalidateRulesCache();
 
+  await logAudit(request, user, {
+    action: "Rate limit rule changed", entityType: "setting", entityId: id, entityName: beforeRule?.ruleKey || "rate limit",
+    summary: `Rate limit ${beforeRule?.ruleKey || id}: ${beforeRule?.maxRequests} per ${beforeRule?.windowMs} ms -> ${maxNum} per ${windowNum} ms`,
+    changes: [{ field: "maxRequests", oldValue: String(beforeRule?.maxRequests ?? ""), newValue: String(maxNum) }, { field: "windowMs", oldValue: String(beforeRule?.windowMs ?? ""), newValue: String(windowNum) }],
+  });
   return NextResponse.json({ message: "Rate limit rule updated" });
 });

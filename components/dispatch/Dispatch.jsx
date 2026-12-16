@@ -1,4 +1,8 @@
 "use client";
+import { getPrefs } from "@/lib/client/preferences";
+import CourierAccountGate from "@/components/common/CourierAccountGate";
+import CourierBalanceChip from "@/components/common/CourierBalanceChip";
+import { tagRowBackground } from "@/lib/client/tagStyle";
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { format } from "date-fns";
 import {
@@ -7,18 +11,32 @@ import {
   ChevronLeft, ChevronRight, ChevronDown,
   Box, Clock, Phone, UploadCloud, FileText,
   Receipt, MapPin, Info, Banknote, Package,
-  Edit2, Save, ExternalLink, User, FileDown, FileSpreadsheet, Loader2
+  Edit2, Save, ExternalLink, User, FileDown, FileSpreadsheet, Loader2, Printer
 } from "lucide-react";
 import { printerService } from "@/lib/services/api";
 import api from "@/lib/client/apiClient";
 import AppearanceModal from "@/components/common/AppearanceModal";
-import { Palette } from "lucide-react";
+import { Palette, Mail } from "lucide-react";
+import OrderedVsSent from "@/components/common/OrderedVsSent";
+import OrderStageRemarks from "@/components/common/OrderStageRemarks";
+import DispatchMailModal from "@/components/dispatch/DispatchMailModal";
 import MasterDropdown from "@/components/common/MasterDropdown";
+import BookingConfirmModal from "@/components/common/BookingConfirmModal";
 import DayFilterSelect from "@/components/common/DayFilterSelect";
 import { getDayFilterRange, isWithinDayFilter } from "@/lib/client/dayFilter";
 import { getDeadlineUrgency, DeadlineBadge, StatCard } from "./parts";
 import { platformsService } from "@/lib/services/platformsService";
 import { useToast } from "@/lib/client/ToastContext";
+import IndiaPostDispatchPanel from "./IndiaPostDispatchPanel";
+import FreightCompare from "./FreightCompare";
+import WeightLimitNote, { COURIER_WEIGHT_LIMITS } from "./WeightLimitNote";
+import Pagination from "@/components/common/Pagination";
+import OrderPanel from "@/components/orderPanel/OrderPanel";
+import AccordionSection from "@/components/common/AccordionSection";
+import { statusChipClass } from "@/components/orderTracking/helpers";
+import FilterChips from "@/components/common/FilterChips";
+import EmptyState from "@/components/common/EmptyState";
+import { useDayFilterOptions } from "@/lib/client/dayFilter";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "";
 const UPLOADS_BASE_URL = API_BASE_URL.replace(/\/api\/?$/, "").replace(/\/$/, "");
@@ -145,13 +163,14 @@ export default function Dispatch({
   const toast = useToast();
   const [activeTabView, setActiveTabView] = useState("active");
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(20);
+  const [itemsPerPage, setItemsPerPage] = useState(25);
   // const [selectedBatch, setSelectedBatch] = useState(null);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [selectedIndices, setSelectedIndices] = useState([]);
   const [searchTerm, setSearchTerm] = useState("");
   const [platformFilter, setPlatformFilter] = useState("All");
   // Delivery platform = the courier/delivery partner on the shipment.
+  const [freightFilter, setFreightFilter] = useState("All"); // "All" | "added" | "none": is freight added on the order
   const [courierFilter, setCourierFilter] = useState("All"); // "All" | "__none__" | lowercased partner name
   const courierOptions = useMemo(() => {
     const seen = new Map();
@@ -168,9 +187,14 @@ export default function Dispatch({
       .catch((err) => console.error("Failed to load platforms:", err));
   }, []);
   const [dayFilter, setDayFilter] = useState(initialDayFilter);
+  // My Preferences > default time filter (a link that carries its own ?day= keeps that)
+  useEffect(() => { const d = getPrefs().dayFilter; if (d && initialDayFilter === "all") setDayFilter(d); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [customStart, setCustomStart] = useState(initialCustomStart);
   const [customEnd, setCustomEnd] = useState(initialCustomEnd);
   const dayRange = useMemo(() => getDayFilterRange(dayFilter, customStart, customEnd), [dayFilter, customStart, customEnd]);
+  const dayOptionList = useDayFilterOptions();
+  const anyFilterOn = platformFilter !== "All" || courierFilter !== "All" || freightFilter !== "All" || dayFilter !== "all";
+  const clearAllFilters = () => { setPlatformFilter("All"); setCourierFilter("All"); setFreightFilter("All"); setDayFilter("all"); setCustomStart(""); setCustomEnd(""); setSearchTerm(""); setCurrentPage(1); };
   const [viewOrder, setViewOrder] = useState(null);
   const [showPackagingModal, setShowPackagingModal] = useState(false);
   // Every Item Master variant (serialized + non-serialized) for the Packaging table;
@@ -192,11 +216,32 @@ export default function Dispatch({
   const packagingImportInputRef = useRef(null);
   const [logisticsBatch, setLogisticsBatch] = useState(null);
   const [isSavingLogistics, setIsSavingLogistics] = useState(false);
+  // the mail window of an order: { orderGuid, label, auto } (auto = opened by itself right after a tracking ID was saved)
+  const [mailFor, setMailFor] = useState(null);
   const [isSendingBackToBilling, setIsSendingBackToBilling] = useState(false);
   const [isCreatingShipment, setIsCreatingShipment] = useState(false);
   const [isTrackingShipment, setIsTrackingShipment] = useState(false);
   const [shipmentTrackInfo, setShipmentTrackInfo] = useState(null);
   const [pickupForm, setPickupForm] = useState({ pickupDate: "", pickupTime: "", packageCount: "1" });
+  const [pickupLocations, setPickupLocations] = useState([]);
+  const [pickupLocation, setPickupLocation] = useState("");
+  const [addingPickup, setAddingPickup] = useState(false);
+  const [showAddPickup, setShowAddPickup] = useState(false);
+  const [newPickupName, setNewPickupName] = useState("");
+  const [bookingConfirm, setBookingConfirm] = useState(null);
+  // What happened to the last booking, shown on the page itself (a toast alone is easy to miss).
+  const [bookingStatus, setBookingStatus] = useState(null);
+  // Shows the "book this shipment, it costs about ₹X" box and waits for the answer (true = confirmed).
+  const askBookingConfirm = (details) => new Promise((resolve) => setBookingConfirm({ ...details, resolve }));
+  const answerBooking = (yes) => { bookingConfirm?.resolve(yes); setBookingConfirm(null); };
+  const [b2bPendingJob, setB2bPendingJob] = useState("");
+  // Other kinds of box in the same shipment (a different weight and size): [{ count, weightKg (of those boxes together), l, b, h }].
+  // The main fields (boxes / weight / size) are the first kind; with none added, everything works as a single kind.
+  // The delivery address the courier is booked with: the order's address to start with, and it can be changed here (for this booking only).
+  const [delAddress, setDelAddress] = useState("");
+  const [extraBoxes, setExtraBoxes] = useState([]);
+  const [b2bDims, setB2bDims] = useState({ l: "", b: "", h: "" }); // box size (cm): from Item Master when it has one, else typed here
+  const [b2b, setB2b] = useState({ boxCount: "1", weightKg: "", invoiceNumber: "", invoiceAmount: "", ewaybill: "", city: "", state: "", pincode: "", paymentMode: "Prepaid", codAmount: "" });
   const [isRequestingPickup, setIsRequestingPickup] = useState(false);
   const [pickupResult, setPickupResult] = useState(null);
   const [logisticsForm, setLogisticsForm] = useState({
@@ -363,7 +408,8 @@ export default function Dispatch({
       if (effStatus === "RTO") rtoCount++;
       if (effStatus === "POD Pending") podPendingCount++;
       group.forEach(item => {
-        totalRevenue += (Number(item.sellingPrice) || 0);
+        // sellingPrice is per unit; a non-serialized line holds several units in one row
+        totalRevenue += (Number(item.sellingPrice) || 0) * (Number(item.quantity) || 1);
       });
       totalFreight += (Number(d.freightCharges) || 0);
       totalPackagingCost += (Number(d.packagingCost) || 0);
@@ -405,7 +451,9 @@ export default function Dispatch({
       const courier = courierKey(d.courierPartner);
       const matchesCourier = courierFilter === "All" || (courierFilter === "__none__" ? !courier : courier === courierFilter);
       const matchesDay = isWithinDayFilter(d.dispatchDate || d.createdAt, dayRange);
-      return matchesSearch && matchesPlatform && matchesCourier && matchesDay;
+      const hasFreight = Number(d.freightCharges || 0) > 0;
+      const matchesFreight = freightFilter === "All" || (freightFilter === "added" ? hasFreight : !hasFreight);
+      return matchesSearch && matchesPlatform && matchesCourier && matchesFreight && matchesDay;
     });
 
     filtered.forEach((d) => {
@@ -417,7 +465,7 @@ export default function Dispatch({
     return Object.values(groups).sort(
       (a, b) => new Date(b[0].dispatchDate || b[0].createdAt || 0) - new Date(a[0].dispatchDate || a[0].createdAt || 0)
     );
-  }, [activeDispatches, deliveredDispatches, rtoDispatches, cancelledDispatches, inTransitDispatches, podPendingDispatches, activeTabView, searchTerm, platformFilter, courierFilter, getDetails, dayRange]);
+  }, [activeDispatches, deliveredDispatches, rtoDispatches, cancelledDispatches, inTransitDispatches, podPendingDispatches, activeTabView, searchTerm, platformFilter, courierFilter, freightFilter, getDetails, dayRange]);
 
   const totalPages = Math.max(1, Math.ceil(allGroupedDispatches.length / itemsPerPage));
 
@@ -667,6 +715,7 @@ export default function Dispatch({
 
   const handleLogisticsClick = (group) => {
     setLogisticsBatch(group);
+    setLogSec({ details: true, courier: false, delivery: false, packaging: false }); // the first section is open each time
     setShipmentTrackInfo(null); // clear any tracking result left over from a previously-viewed order
     const firstItem = group[0] || {};
     const savedCost = firstItem.packagingCost ? Number(firstItem.packagingCost) : 0;
@@ -730,6 +779,289 @@ export default function Dispatch({
   // (missing the "h"), so match both spellings to stay correct whichever way it's saved.
   const isDelhiveryCourier = ["delhivery", "delivery"].includes(String(logisticsForm.courierPartner || "").trim().toLowerCase());
   const isPorterCourier = String(logisticsForm.courierPartner || "").trim().toLowerCase() === "porter";
+  const isIndiaPostCourier = /india\s*post|speed\s*post|indiapost/i.test(String(logisticsForm.courierPartner || ""));
+
+  // The Item Master keeps each model's package weight (kg) and size (cm); load it once an India Post order is open.
+  const wantsBoxEstimate = !!logisticsBatch; // any open order: the courier forms and the freight comparison all start from it
+  useEffect(() => {
+    if (logisticsBatch && wantsBoxEstimate && !packagingList.length) loadPackagingList();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [logisticsBatch, wantsBoxEstimate]);
+
+  // Box estimate (India Post and Delhivery B2B) from the order's items: weights add up, length/breadth are the largest, heights stack.
+  const indiaPostSuggestion = useMemo(() => {
+    if (!logisticsBatch || !wantsBoxEstimate || !packagingList.length) return null;
+    let kg = 0, length = 0, breadth = 0, height = 0, matched = 0;
+    for (const item of logisticsBatch) {
+      const serialId = item.serialNumberId || item.serialNumberGuid || item.serialGuid || item.serialId;
+      const s = serialId ? serials.find((x) => String(x.guid || x.id) === String(serialId)) : null;
+      const variantId = s ? (s.modelGuid || s.modelId) : (item.itemVariantId || item.modelId || item.modelGuid);
+      const m = packagingList.find((x) => String(x.guid || x.id) === String(variantId));
+      if (!m) continue;
+      const qty = s ? 1 : (Number(item.quantity) || 1);
+      matched++;
+      kg += (Number(m.packageWeight) || 0) * qty;
+      length = Math.max(length, Number(m.packageLength) || 0);
+      breadth = Math.max(breadth, Number(m.packageWidth) || 0);
+      height += (Number(m.packageHeight) || 0) * qty;
+    }
+    if (!matched) return null;
+    return {
+      weight: kg > 0 ? String(Math.round(kg * 1000)) : "",
+      length: length > 0 ? String(length) : "", breadth: breadth > 0 ? String(breadth) : "", height: height > 0 ? String(height) : "",
+      matched, total: logisticsBatch.length,
+    };
+  }, [logisticsBatch, wantsBoxEstimate, packagingList, serials]);
+
+  const isB2B = logisticsForm.shipmentMode === "B2B";
+
+  // What the freight comparison starts from: the delivery pincode in the address, and the invoice value of the order.
+  const orderPincode = useMemo(() => {
+    const rep = Array.isArray(logisticsBatch) ? logisticsBatch[0] : null;
+    const pins = String(rep?.shippingAddress || rep?.address || "").match(/\b\d{6}\b/g);
+    return pins ? pins[pins.length - 1] : "";
+  }, [logisticsBatch]);
+  const orderInvoiceAmount = useMemo(
+    () => (Array.isArray(logisticsBatch) ? logisticsBatch.reduce((sum, i) => sum + (Number(i.sellingPrice) || 0) * (Number(i.quantity) || 1), 0) : 0),
+    [logisticsBatch]
+  );
+
+  // Weight and size the person typed for a parcel whose product has none of them in Item Master (its "Packing and weight"): offer to keep
+  // them as that product's packing data, so the next order of it fills by itself. It only applies when the parcel holds ONE kind of
+  // product (several kinds in one box cannot be told apart). The data is that of a SINGLE unit:
+  //   - a one-unit parcel is saved at once (weight, and length / breadth / height);
+  //   - a parcel of several units asks first, and saves one unit: weight / units, the same length and breadth, and the height divided
+  //     by the units (units stack, the same rule the box estimate uses).
+  // Only what Item Master still lacks is saved, never what is already there. Never blocks a booking.
+  const offerSaveUnitPacking = async ({ weightGrams, dims } = {}) => {
+    try {
+      const grams = Math.round(Number(weightGrams)) || 0;
+      const l = Number(dims?.l), b = Number(dims?.b), h = Number(dims?.h);
+      const haveDims = l > 0 && b > 0 && h > 0;
+      if ((!(grams > 0) && !haveDims) || !Array.isArray(logisticsBatch) || !logisticsBatch.length) return;
+      const list = packagingList.length ? packagingList : await loadPackagingList();
+      const units = new Map();
+      for (const item of logisticsBatch) {
+        const serialId = item.serialNumberId || item.serialNumberGuid || item.serialGuid || item.serialId;
+        const s = serialId ? serials.find((x) => String(x.guid || x.id) === String(serialId)) : null;
+        const id = String((s ? (s.modelGuid || s.modelId) : (item.itemVariantId || item.modelId || item.modelGuid)) || "");
+        if (!id) return;
+        units.set(id, (units.get(id) || 0) + (s ? 1 : (Number(item.quantity) || 1)));
+      }
+      if (units.size !== 1) return;
+      const [[variantId, count]] = [...units.entries()];
+      const model = list.find((m) => String(m.guid || m.id) === variantId);
+      if (!model) return;
+      const patch = {};
+      if (grams > 0 && !(Number(model.packageWeight) > 0)) {
+        const perUnitG = Math.round(grams / count);
+        if (perUnitG > 0) patch.packageWeight = Math.round(perUnitG) / 1000;
+      }
+      if (haveDims && !(Number(model.packageLength) > 0) && !(Number(model.packageWidth) > 0) && !(Number(model.packageHeight) > 0)) {
+        patch.packageLength = l;
+        patch.packageWidth = b;
+        patch.packageHeight = Math.round((h / count) * 10) / 10;
+      }
+      if (!Object.keys(patch).length) return; // nothing new to keep
+      const name = model.variantName || model.name || model.modelName || "this item";
+      const parts = [];
+      if (patch.packageWeight != null) parts.push(`weight ${Math.round(patch.packageWeight * 1000)} g`);
+      if (patch.packageLength != null) parts.push(`size ${patch.packageLength} x ${patch.packageWidth} x ${patch.packageHeight} cm`);
+      if (count > 1 && !window.confirm(`This parcel holds ${count} units of "${name}".\n\nSave the packing of ONE unit in Item Master, so it fills by itself next time?\n  ${parts.join("\n  ")}\n\n(Weight = parcel weight / ${count}; height = parcel height / ${count} as the units stack.)\n\nOK = save.  Cancel = do not save.`)) return;
+      const apiFunction = onUpdateModel || printerService.onUpdateModel || printerService.updateModel;
+      if (!apiFunction) return;
+      await apiFunction(model.guid || model.id, { ...model, ...patch });
+      setPackagingList((prev) => prev.map((m) => (String(m.guid || m.id) === variantId ? { ...m, ...patch } : m)));
+      setLocalModels((prev) => prev.map((m) => (String(m.guid || m.id) === variantId ? { ...m, ...patch } : m)));
+      toast.success(`Saved the packing of one "${name}" in Item Master: ${parts.join(", ")}.`);
+    } catch { /* a note for next time only: it never stops the shipment */ }
+  };
+
+  // Delhivery account of the company (when it has more than one, the user picks); pickup locations belong to the account.
+  const onDelhiveryAccount = React.useCallback(() => { setPickupLocations([]); setPickupLocation(""); }, []);
+
+  useEffect(() => {
+    if (!isDelhiveryCourier || pickupLocations.length) return;
+    printerService.getPickupLocations(isB2B ? "B2B" : "B2C")
+      .then((r) => { setPickupLocations(r.locations || []); setPickupLocation((cur) => cur || r.defaultLocation || r.locations?.[0] || ""); })
+      .catch(() => { /* the server falls back to the default location */ });
+  }, [isDelhiveryCourier, isB2B, pickupLocations.length]);
+
+  const chooseShipmentMode = (mode) => {
+    if (mode === logisticsForm.shipmentMode) return;
+    setLogisticsForm((prev) => ({ ...prev, shipmentMode: mode }));
+    // B2C and B2B have their own warehouses, so the list is read again for the other service.
+    setPickupLocations([]);
+    setPickupLocation("");
+  };
+
+  // A shipment booked earlier: find out whether its tracking ID is a parcel (B2C) waybill or a freight (B2B) LR number,
+  // otherwise its labels / track / cancel would be asked from the wrong Delhivery account.
+  useEffect(() => {
+    const first = Array.isArray(logisticsBatch) ? logisticsBatch[0] : null;
+    const id = String(first?.trackingId || "").trim();
+    const courier = String(first?.courierPartner || "").trim().toLowerCase();
+    if (!id || !["delhivery", "delivery"].includes(courier)) return undefined;
+    let alive = true;
+    printerService.detectShipmentMode(id)
+      .then((r) => { if (alive && r?.mode) setLogisticsForm((prev) => (prev.trackingId === id ? { ...prev, shipmentMode: r.mode } : prev)); })
+      .catch(() => { /* the person can still pick the service by hand */ });
+    return () => { alive = false; };
+  }, [logisticsBatch]);
+
+  // A different order starts with a clean B2B form.
+  useEffect(() => {
+    setB2b({ boxCount: "1", weightKg: "", invoiceNumber: "", invoiceAmount: "", ewaybill: "", city: "", state: "", pincode: "", paymentMode: "Prepaid", codAmount: "" });
+    setB2bDims({ l: "", b: "", h: "" });
+    setExtraBoxes([]);
+    { const r0 = Array.isArray(logisticsBatch) ? logisticsBatch[0] : null; setDelAddress(String(r0?.shippingAddress || r0?.address || "")); }
+    setB2bPendingJob("");
+    setBookingStatus(null);
+  }, [logisticsBatch]);
+
+  // Fills what the order already knows (only empty fields, so anything typed stays): invoice number, invoice amount
+  // (selling price x quantity of every item), delivery pincode from the address, and the weight from the Item Master.
+  useEffect(() => {
+    if (!isB2B || !Array.isArray(logisticsBatch) || !logisticsBatch.length) return;
+    const rep = logisticsBatch[0];
+    const addr = String(rep.shippingAddress || rep.address || "");
+    const pins = addr.match(/\b\d{6}\b/g);
+    const amount = logisticsBatch.reduce((sum, i) => sum + (Number(i.sellingPrice) || 0) * (Number(i.quantity) || 1), 0);
+    const kg = indiaPostSuggestion?.weight ? Number(indiaPostSuggestion.weight) / 1000 : 0;
+    setB2b((p) => ({
+      ...p,
+      invoiceNumber: p.invoiceNumber || rep.invoiceNumber || "",
+      invoiceAmount: p.invoiceAmount || (amount > 0 ? String(Math.round(amount * 100) / 100) : ""),
+      pincode: p.pincode || (pins ? pins[pins.length - 1] : ""),
+      weightKg: p.weightKg || (kg > 0 ? String(kg) : ""),
+    }));
+    // the box size from Item Master (Packing and weight), only into fields still empty
+    if (indiaPostSuggestion?.length && indiaPostSuggestion?.breadth && indiaPostSuggestion?.height) {
+      setB2bDims((d) => ({ l: d.l || String(indiaPostSuggestion.length), b: d.b || String(indiaPostSuggestion.breadth), h: d.h || String(indiaPostSuggestion.height) }));
+    }
+  }, [isB2B, logisticsBatch, indiaPostSuggestion]);
+
+  // The box size to use for freight and booking: whatever is in the three size fields (they start from Item Master).
+  const b2bDimsCm = Number(b2bDims.l) > 0 && Number(b2bDims.b) > 0 && Number(b2bDims.h) > 0
+    ? { l: Number(b2bDims.l), b: Number(b2bDims.b), h: Number(b2bDims.h) } : undefined;
+  const b2bDimsKey = b2bDimsCm ? `${b2bDimsCm.l}x${b2bDimsCm.b}x${b2bDimsCm.h}` : "";
+  // All kinds of box together (only when other kinds were added): what the freight estimate and the booking send.
+  const toDims = (x) => (Number(x.l) > 0 && Number(x.b) > 0 && Number(x.h) > 0 ? { l: Number(x.l), b: Number(x.b), h: Number(x.h) } : null);
+  const b2bGroups = extraBoxes.length
+    ? [{ count: Math.max(1, Math.floor(Number(b2b.boxCount) || 1)), weightGrams: Math.round(Number(b2b.weightKg) * 1000) || 0, ...(b2bDimsCm || {}) },
+       ...extraBoxes.map((x) => ({ count: Math.max(1, Math.floor(Number(x.count) || 1)), weightGrams: Math.round(Number(x.weightKg) * 1000) || 0, ...(toDims(x) || {}) }))]
+    : null;
+  const b2bTotalGrams = b2bGroups ? b2bGroups.reduce((t, g) => t + g.weightGrams, 0) : Math.round(Number(b2b.weightKg) * 1000);
+  const b2bTotalBoxes = b2bGroups ? b2bGroups.reduce((t, g) => t + g.count, 0) : Number(b2b.boxCount) || 1;
+  const b2bGroupsKey = b2bGroups ? JSON.stringify(b2bGroups) : "";
+
+  // Freight estimate from Delhivery once weight, pincode and invoice amount are known; it fills Freight Charges
+  // unless someone typed a different amount there.
+  const [freightInfo, setFreightInfo] = useState({ busy: false, text: "", error: "" });
+  // Open/closed state of the dropdown sections in Update Logistics
+  const [logSec, setLogSec] = useState({ details: true, courier: false, delivery: false, packaging: false });
+  // Only one section is open at a time: opening one closes the others.
+  const toggleLogSec = (k) => setLogSec((p) => ({ details: false, courier: false, delivery: false, packaging: false, [k]: !p[k] }));
+  const lastAutoFreight = useRef("");
+  const estimateFreight = useCallback(async () => {
+    const weightGrams = b2bTotalGrams;
+    if (!(weightGrams > 0) || !/^\d{6}$/.test(b2b.pincode)) return;
+    setFreightInfo({ busy: true, text: "", error: "" });
+    try {
+      const r = await printerService.estimateB2BFreight({
+        pincode: b2b.pincode,
+        weightGrams,
+        boxCount: b2bTotalBoxes,
+        dimensionsCm: b2bDimsCm,
+        ...(b2bGroups ? { boxes: b2bGroups } : {}),
+        paymentMode: b2b.paymentMode,
+        codAmount: b2b.paymentMode === "COD" ? Number(b2b.codAmount) : undefined,
+        invoiceAmount: Number(b2b.invoiceAmount) || 0,
+      });
+      if (r.freight == null) {
+        setFreightInfo({ busy: false, text: "", error: "Delhivery answered, but no freight amount could be read from it." });
+        return;
+      }
+      const value = String(r.freight);
+      setLogisticsForm((prev) => (!prev.freightCharges || prev.freightCharges === lastAutoFreight.current ? { ...prev, freightCharges: value } : prev));
+      lastAutoFreight.current = value;
+      setFreightInfo({ busy: false, text: `Estimated freight ₹${r.freight}${r.assumedDimensions ? " (box size assumed 10×10×10 cm — Item Master has no size)" : ""}`, error: "" });
+    } catch (error) {
+      setFreightInfo({ busy: false, text: "", error: error.response?.data?.message || error.message });
+    }
+  }, [b2b.weightKg, b2b.pincode, b2b.boxCount, b2b.paymentMode, b2b.codAmount, b2b.invoiceAmount, b2bDimsKey, b2bGroupsKey]);
+
+  // Automatic estimate: only when the box size is known, and only when one of the values it depends on really changed
+  // (not again for the same values; "Check freight" asks again on demand).
+  const lastEstimateKey = useRef("");
+  useEffect(() => {
+    if (!isB2B || logisticsForm.trackingId || !b2bDimsKey) return undefined;
+    const key = [b2b.weightKg, b2b.pincode, b2b.boxCount, b2b.paymentMode, b2b.codAmount, b2b.invoiceAmount, b2bDimsKey, b2bGroupsKey].join("|");
+    if (key === lastEstimateKey.current) return undefined;
+    const t = setTimeout(() => { lastEstimateKey.current = key; estimateFreight(); }, 900);
+    return () => clearTimeout(t);
+  }, [isB2B, logisticsForm.trackingId, b2bDimsKey, b2b.weightKg, b2b.pincode, b2b.boxCount, b2b.paymentMode, b2b.codAmount, b2b.invoiceAmount, b2bGroupsKey, estimateFreight]);
+  useEffect(() => { lastEstimateKey.current = ""; }, [logisticsBatch]);
+
+  // City / state of the receiver from the pincode (India Post's pincode data, when it is set up); both stay editable.
+  useEffect(() => {
+    if (!isB2B || !/^\d{6}$/.test(b2b.pincode)) return;
+    api.get(`/pincode-lookup?pincode=${b2b.pincode}`)
+      .then((r) => setB2b((p) => ({ ...p, city: p.city || r.data.city || "", state: p.state || r.data.state || "" })))
+      .catch(() => { /* optional helper */ });
+  }, [isB2B, b2b.pincode]);
+
+  const [labelBusy, setLabelBusy] = useState(false);
+  const handlePrintDelhiveryLabel = async (size, type) => {
+    const waybill = logisticsForm.trackingId?.trim();
+    if (!waybill) { toast.warning("Create the shipment first."); return; }
+    setLabelBusy(true);
+    // Open the tab now, while the click is still "fresh": a tab opened after the (slow) label download is blocked by the browser's pop-up blocker.
+    const tab = window.open("", "_blank");
+    if (tab) tab.document.write("<p style='font-family:sans-serif;padding:24px'>Getting the label from Delhivery…</p>");
+    try {
+      const blob = isB2B
+        ? await printerService.getB2BLabelBlob(waybill, { size, type })
+        : await printerService.getLabelBlob(waybill, size);
+      const mime = isB2B && type !== "lr" ? "text/html" : "application/pdf";
+      const url = URL.createObjectURL(new Blob([blob], { type: mime }));
+      if (tab && !tab.closed) tab.location.href = url;
+      else {
+        // pop-up blocked: download the file instead
+        const a = document.createElement("a");
+        a.href = url; a.download = `label-${waybill}.${mime === "text/html" ? "html" : "pdf"}`;
+        document.body.appendChild(a); a.click(); a.remove();
+        toast.info("Your browser blocked the new tab, so the label was downloaded. Allow pop-ups for this site to open it directly.");
+      }
+    } catch (error) {
+      if (tab && !tab.closed) tab.close();
+      let msg = error.response?.data?.message || error.message;
+      if (error.response?.data instanceof Blob) {
+        try { msg = JSON.parse(await error.response.data.text()).message || msg; } catch { /* keep msg */ }
+      }
+      toast.error("Could not get the label: " + msg);
+    } finally {
+      setLabelBusy(false);
+    }
+  };
+
+  const handleAddPickupLocation = async () => {
+    const name = newPickupName.trim();
+    if (!name) return;
+    setAddingPickup(true);
+    try {
+      const r = await printerService.addPickupLocation(name, isB2B ? "B2B" : "B2C");
+      setPickupLocations(r.locations || []);
+      setPickupLocation(r.locations?.find((l) => l.toLowerCase() === name.toLowerCase()) || name);
+      setNewPickupName("");
+      setShowAddPickup(false);
+      toast.success("Pickup location added.");
+    } catch (error) {
+      toast.error("Could not add pickup location: " + (error.response?.data?.message || error.message));
+    } finally {
+      setAddingPickup(false);
+    }
+  };
 
   const handleCreateDelhiveryShipment = async () => {
     const rep = Array.isArray(logisticsBatch) ? logisticsBatch[0] : null;
@@ -739,9 +1071,96 @@ export default function Dispatch({
     // populated, so use that as the primary name and consigneeName only as
     // an override when present. Same for shippingAddress vs address.
     const shipName = rep.consigneeName || rep.customerName || rep.customer;
-    const shipAddress = rep.shippingAddress || rep.address;
+    const shipAddress = delAddress.trim() || rep.shippingAddress || rep.address;
     if (!shipName || !shipAddress || !rep.contactNumber) {
       toast.warning("Order is missing customer name, shipping address, or contact number — cannot create shipment.");
+      return;
+    }
+
+    if (isB2B) {
+      const weightGrams = b2bTotalGrams;
+      const problems = [];
+      if (!/^\d{6}$/.test(b2b.pincode)) problems.push("6-digit pincode");
+      if (!b2b.city.trim()) problems.push("city");
+      if (!b2b.state.trim()) problems.push("state");
+      if (!(weightGrams > 0)) problems.push("total weight");
+      if (!(Number(b2b.boxCount) >= 1)) problems.push("number of boxes");
+      if (b2bGroups) {
+        if (b2bGroups.some((g) => !(g.weightGrams > 0))) problems.push("weight of every kind of box");
+        if (b2bGroups.some((g) => !(g.l > 0 && g.b > 0 && g.h > 0))) problems.push("size (length, width, height) of every kind of box");
+      }
+      if (!b2b.invoiceNumber.trim()) problems.push("invoice number");
+      if (!(Number(b2b.invoiceAmount) > 0)) problems.push("invoice amount");
+      if (problems.length) { toast.warning(`Fill the B2B details first: ${problems.join(", ")}.`); return; }
+      setIsCreatingShipment(true);
+
+      // Last check before booking: what it will cost, and a yes from the person.
+      let est = null, boxWarn = "", estNote = "Estimate from Delhivery; the final charge is known after pickup.";
+      try {
+        est = await printerService.estimateB2BFreight({
+          pincode: b2b.pincode, weightGrams, boxCount: b2bTotalBoxes,
+          dimensionsCm: b2bDimsCm,
+          ...(b2bGroups ? { boxes: b2bGroups } : {}),
+          paymentMode: b2b.paymentMode, codAmount: b2b.paymentMode === "COD" ? Number(b2b.codAmount) : undefined, invoiceAmount: Number(b2b.invoiceAmount) || 0,
+        });
+        if (est.assumedDimensions) boxWarn = "The box size is not known (Item Master has none), so the estimate assumes a 10 × 10 × 10 cm box. The final charge can be higher.";
+      } catch (error) {
+        estNote = `Freight could not be estimated: ${error.response?.data?.message || error.message}`;
+      }
+      const go = await askBookingConfirm({
+        title: "Book this Delhivery B2B shipment?",
+        rows: [
+          ["Order", rep.orderid || rep.id], ["Receiver", shipName], ["Deliver to", `${b2b.city}, ${b2b.state} ${b2b.pincode}`],
+          ["Boxes / weight", b2bGroups ? `${b2bTotalBoxes} boxes in ${b2bGroups.length} kinds · ${Math.round(b2bTotalGrams) / 1000} kg` : `${b2b.boxCount} box(es) · ${b2b.weightKg} kg`], ["Pickup location", pickupLocation || "Default (Courier Settings)"],
+          ["Invoice", `${b2b.invoiceNumber} · ₹${b2b.invoiceAmount}`], ["Payment", b2b.paymentMode === "COD" ? `COD ₹${b2b.codAmount}` : "Prepaid"],
+        ],
+        amount: est?.freight ?? null,
+        amountNote: estNote,
+        warning: boxWarn,
+        footnote: "Booking sends the shipment to Delhivery B2B; the freight is charged to your account after pickup. To cancel it later, use the Delhivery B2B portal.",
+      });
+      if (!go) { setIsCreatingShipment(false); return; }
+      setBookingStatus({ kind: "busy", text: "Sending the shipment to Delhivery B2B… this can take up to 20 seconds." });
+      if (est?.freight != null) setLogisticsForm((prev) => (prev.freightCharges ? prev : { ...prev, freightCharges: String(est.freight) }));
+      try {
+        const result = await printerService.createB2BShipment({
+          orderId: rep.orderid || rep.id,
+          consigneeName: shipName,
+          consigneeAddress: shipAddress,
+          consigneeCity: b2b.city.trim(),
+          consigneeState: b2b.state.trim(),
+          consigneePincode: b2b.pincode,
+          consigneePhone: rep.contactNumber,
+          paymentMode: b2b.paymentMode,
+          codAmount: b2b.paymentMode === "COD" ? Number(b2b.codAmount) : undefined,
+          weightGrams,
+          boxCount: b2bTotalBoxes,
+          ...(b2bGroups ? { boxes: b2bGroups } : {}),
+          productDescription: rep.modelName || "Printer",
+          invoiceNumber: b2b.invoiceNumber.trim(),
+          invoiceAmount: Number(b2b.invoiceAmount),
+          ewaybill: b2b.ewaybill.trim() || undefined,
+          dimensionsCm: b2bDimsCm,
+          pickupLocation: pickupLocation || undefined,
+        });
+        if (result.waybill) {
+          setB2bPendingJob("");
+          setLogisticsForm((prev) => ({ ...prev, trackingId: result.waybill }));
+          toast.success(`Delhivery B2B shipment created! LR number: ${result.waybill}`);
+          setBookingStatus({ kind: "ok", text: `Shipment created. LR number: ${result.waybill}` });
+          if (!b2bGroups && Number(b2b.boxCount) === 1) await offerSaveUnitPacking({ weightGrams, dims: b2bDimsCm });
+        } else {
+          setB2bPendingJob(result.jobId || "");
+          toast.info(result.message || "Delhivery is still processing this shipment.");
+          setBookingStatus({ kind: "info", text: result.message || "Delhivery is still processing this shipment. Use Fetch LR in a minute." });
+        }
+      } catch (error) {
+        const why = error.response?.data?.message || error.message;
+        toast.error("Failed to create Delhivery B2B shipment: " + why);
+        setBookingStatus({ kind: "error", text: `Shipment was NOT created. ${why}` });
+      } finally {
+        setIsCreatingShipment(false);
+      }
       return;
     }
 
@@ -761,6 +1180,55 @@ export default function Dispatch({
     }
 
     setIsCreatingShipment(true);
+
+    // Last check before booking: what it will cost (Delhivery's own estimate), and a yes from the person.
+    let weightGrams = indiaPostSuggestion?.weight ? Number(indiaPostSuggestion.weight) : 0;
+    let weightTyped = false;
+    if (!(weightGrams > 0)) {
+      const typed = window.prompt("Item Master has no weight for this order. Enter the parcel weight in grams (for example 750):", "500");
+      const n = Math.round(Number(String(typed ?? "").replace(/[^\d.]/g, "")));
+      if (!typed || !(n >= 1 && n <= 35000)) {
+        toast.warning("The parcel weight (1 to 35000 g) is needed to book the shipment.");
+        setIsCreatingShipment(false);
+        return;
+      }
+      weightGrams = n;
+      weightTyped = true;
+      if (n > 15000) toast.warning("Delhivery B2C: the maximum weight is 15 kg. This parcel is over it; check with Delhivery before booking.");
+    }
+    let dimensionsCm = indiaPostSuggestion?.length && indiaPostSuggestion?.breadth && indiaPostSuggestion?.height
+      ? { l: Number(indiaPostSuggestion.length), b: Number(indiaPostSuggestion.breadth), h: Number(indiaPostSuggestion.height) } : undefined;
+    let dimsTyped = false;
+    if (!dimensionsCm) {
+      // the size is optional for the booking, but with it the rate is right and it can be kept for next time
+      const typed = window.prompt("Item Master has no parcel size. Enter length x width x height in cm (for example 30x20x15), or leave empty to skip:", "");
+      const nums = String(typed || "").match(/\d+(?:\.\d+)?/g);
+      if (nums && nums.length === 3 && nums.every((n) => Number(n) > 0)) { dimensionsCm = { l: Number(nums[0]), b: Number(nums[1]), h: Number(nums[2]) }; dimsTyped = true; }
+    }
+    let estimate = null, serviceable = true, estNote = weightTyped ? `Surface estimate from Delhivery for the ${weightGrams} g you entered.` : "Surface estimate from Delhivery.";
+    try {
+      const chk = await printerService.checkPincode({ pincode: consigneePincode, weightGrams, paymentMode: "Prepaid" });
+      serviceable = chk.serviceable !== false;
+      const row = Array.isArray(chk.charges) ? chk.charges[0] : chk.charges;
+      const total = Number(row?.total_amount ?? NaN);
+      estimate = Number.isFinite(total) && total > 0 ? Math.round(total * 100) / 100 : null;
+      if (chk.chargesError) estNote = chk.chargesError;
+    } catch (error) {
+      estNote = `Freight could not be estimated: ${error.response?.data?.message || error.message}`;
+    }
+    const go = await askBookingConfirm({
+      title: "Book this Delhivery shipment?",
+      rows: [
+        ["Order", rep.orderid || rep.id], ["Receiver", shipName], ["Deliver to", `${String(shipAddress).slice(0, 70)} - ${consigneePincode}`],
+        ["Weight", `${weightGrams} g`], ["Items", logisticsBatch.length], ["Pickup location", pickupLocation || "Default (Courier Settings)"], ["Payment", "Prepaid"],
+      ],
+      amount: estimate,
+      amountNote: estNote,
+      warning: serviceable ? "" : "Delhivery says this pincode is not serviceable. The booking will probably be rejected.",
+    });
+    if (!go) { setIsCreatingShipment(false); return; }
+    setBookingStatus({ kind: "busy", text: "Sending the shipment to Delhivery…" });
+    if (estimate != null) setLogisticsForm((prev) => (prev.freightCharges ? prev : { ...prev, freightCharges: String(estimate) }));
     try {
       const payload = {
         orderId: rep.orderid || rep.id,
@@ -771,14 +1239,37 @@ export default function Dispatch({
         paymentMode: "Prepaid",
         quantity: logisticsBatch.length,
         productDescription: rep.modelName || "Printer",
+        weightGrams,
+        dimensionsCm,
+        pickupLocation: pickupLocation || undefined,
       };
-      const result = logisticsForm.shipmentMode === "B2B"
-        ? await printerService.createB2BShipment(payload)
-        : await printerService.createShipment(payload);
+      const result = await printerService.createShipment(payload);
       setLogisticsForm((prev) => ({ ...prev, trackingId: result.waybill }));
       toast.success(`Delhivery ${logisticsForm.shipmentMode} shipment created! Waybill: ${result.waybill}`);
+      setBookingStatus({ kind: "ok", text: `Shipment created. Waybill: ${result.waybill}` });
+      if (weightTyped || dimsTyped) await offerSaveUnitPacking({ weightGrams: weightTyped ? weightGrams : 0, dims: dimsTyped ? dimensionsCm : undefined });
     } catch (error) {
-      toast.error("Failed to create Delhivery shipment: " + (error.response?.data?.message || error.message));
+      const why = error.response?.data?.message || error.message;
+      toast.error("Failed to create Delhivery shipment: " + why);
+      setBookingStatus({ kind: "error", text: `Shipment was NOT created. ${why}` });
+    } finally {
+      setIsCreatingShipment(false);
+    }
+  };
+
+  const handleCancelDelhiveryShipment = async () => {
+    const id = logisticsForm.trackingId?.trim();
+    if (!id) return;
+    if (!window.confirm(`Cancel Delhivery shipment ${id}? The booking is cancelled at Delhivery and this order can be booked again.`)) return;
+    setIsCreatingShipment(true);
+    try {
+      const r = await printerService.cancelShipment(id);
+      setLogisticsForm((prev) => ({ ...prev, trackingId: "" }));
+      setShipmentTrackInfo(null);
+      toast.success(r.message || "Shipment cancelled.");
+      setBookingStatus({ kind: "info", text: r.message || "Shipment cancelled. You can create it again." });
+    } catch (error) {
+      toast.error(error.response?.data?.message || error.message);
     } finally {
       setIsCreatingShipment(false);
     }
@@ -792,11 +1283,13 @@ export default function Dispatch({
     setIsRequestingPickup(true);
     setPickupResult(null);
     try {
-      const result = await printerService.requestPickup({
+      const pickupData = {
         pickupDate: pickupForm.pickupDate,
         pickupTime: pickupForm.pickupTime,
         packageCount: Number(pickupForm.packageCount) || 1,
-      });
+        pickupLocation: pickupLocation || undefined,
+      };
+      const result = isB2B ? await printerService.requestB2BPickup(pickupData) : await printerService.requestPickup(pickupData);
       setPickupResult({ ok: true, message: result.message || "Pickup requested successfully." });
     } catch (error) {
       setPickupResult({ ok: false, message: error.response?.data?.message || error.message });
@@ -810,12 +1303,33 @@ export default function Dispatch({
     setIsTrackingShipment(true);
     setShipmentTrackInfo(null);
     try {
-      const info = await printerService.trackShipment(logisticsForm.trackingId.trim());
+      const id = logisticsForm.trackingId.trim();
+      const info = isB2B ? await printerService.trackB2BShipment(id) : await printerService.trackShipment(id);
       setShipmentTrackInfo(info);
     } catch (error) {
       toast.error("Failed to fetch tracking info: " + (error.response?.data?.message || error.message));
     } finally {
       setIsTrackingShipment(false);
+    }
+  };
+
+  // A B2B shipment that Delhivery was still processing: ask again for its LR number (the shipment is not created twice).
+  const handleFetchB2BLr = async () => {
+    if (!b2bPendingJob) return;
+    setIsCreatingShipment(true);
+    try {
+      const r = await printerService.fetchB2BJob(b2bPendingJob);
+      if (r.waybill) {
+        setB2bPendingJob("");
+        setLogisticsForm((prev) => ({ ...prev, trackingId: r.waybill }));
+        toast.success(`Delhivery B2B shipment created! LR number: ${r.waybill}`);
+      } else {
+        toast.info(r.message || "Delhivery is still processing this shipment. Try again in a minute.");
+      }
+    } catch (error) {
+      toast.error("Could not fetch the LR number: " + (error.response?.data?.message || error.message));
+    } finally {
+      setIsCreatingShipment(false);
     }
   };
 
@@ -882,6 +1396,13 @@ export default function Dispatch({
         }
         if (onRefresh) onRefresh();
       }
+
+      // A courier / tracking ID was just saved: the client tracking mail (and any brand warranty mail) is now due. Open its
+      // preview straight away; the person checks it, presses Send and confirms.
+      const first = logisticsBatch[0] || {};
+      const trackingChanged = !isDeliveredLogisticsLocked && !!logisticsForm.trackingId
+        && (String(first.trackingId || "") !== String(logisticsForm.trackingId) || String(first.courierPartner || "") !== String(logisticsForm.courierPartner || ""));
+      if (trackingChanged && first._orderId) setMailFor({ orderGuid: first._orderId, label: first.orderid || first.customer || "", auto: true });
 
       setLogisticsBatch(null);
     } catch (err) {
@@ -969,6 +1490,509 @@ export default function Dispatch({
   };
 
   const currentTabTheme = TAB_THEMES[activeTabView] || TAB_THEMES.active;
+
+  // Update Logistics is a page of its own: it replaces the dispatch list (the app sidebar stays) until saved or cancelled.
+  if (logisticsBatch) {
+    return (
+      <>
+      {/* this page replaces the whole Dispatch screen, so the mail window has to be drawn here too (opened from its Send mail button) */}
+      {mailFor && <DispatchMailModal orderGuid={mailFor.orderGuid} label={mailFor.label} auto={mailFor.auto} onClose={() => setMailFor(null)} />}
+      <OrderPanel
+        group={logisticsBatch}
+        initialTab="logistics"
+        wide
+        onDownload={(name) => { const u = getUploadFileUrl(name); if (u) window.open(u, "_blank"); }}
+        onClose={() => setLogisticsBatch(null)}
+        logisticsContent={
+        <div className="w-full space-y-4 ims-compact">
+          <div className="flex items-center gap-3">
+            <button type="button" onClick={() => setLogisticsBatch(null)} className="p-2 hover:bg-slate-200 rounded-xl transition text-slate-500" title="Back to Dispatch"><ChevronLeft size={20} /></button>
+            <div>
+              <h1 className="text-lg font-extrabold text-slate-800 tracking-tight flex items-center gap-2"><Truck className="text-indigo-600" size={18} /> Update Logistics</h1>
+              {(logisticsBatch[0]?.orderid || logisticsBatch[0]?.customerName) && (
+                <p className="text-sm text-slate-500 font-medium font-mono">{logisticsBatch[0].orderid || logisticsBatch[0].customerName}</p>
+              )}
+            </div>
+          </div>
+            <form onSubmit={handleSaveLogistics} onInvalidCapture={() => setLogSec({ details: true, courier: true, delivery: true, packaging: true })} className="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 space-y-3">
+              <AccordionSection icon={Truck} title="Dispatch details" summary={[logisticsForm.courierPartner, logisticsForm.logisticsStatus].filter(Boolean).join(" · ")} required open={logSec.details} onToggle={() => toggleLogSec("details")}>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Dispatch Date</label>
+                  <input type="date" className="w-full border p-2.5 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none" value={logisticsForm.dispatchDate} onChange={(e) => setLogisticsForm({...logisticsForm, dispatchDate: e.target.value})} disabled={isDeliveredLogisticsLocked} />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Courier Partner</label>
+                  <MasterDropdown
+                    code="DELIVERY_PARTNER"
+                    placeholder="Select Partner"
+                    value={logisticsForm.courierPartner}
+                    onChange={(e) => setLogisticsForm({...logisticsForm, courierPartner: e.target.value})}
+                    className="w-full border p-2.5 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
+                    disabled={isDeliveredLogisticsLocked}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Freight Charges (₹)</label>
+                  <input id="dispatch-freight-input" type="number" className="w-full border p-2.5 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="0" value={logisticsForm.freightCharges} onChange={(e) => setLogisticsForm({...logisticsForm, freightCharges: e.target.value})} disabled={isDeliveredLogisticsLocked} />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Logistics Status</label>
+                  <MasterDropdown
+                    code="LOGISTICS_STAT"
+                    placeholder="Select Status"
+                    value={logisticsForm.logisticsStatus}
+                    onChange={(e) => setLogisticsForm({...logisticsForm, logisticsStatus: e.target.value})}
+                    className="w-full border p-2.5 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
+                  />
+                </div>
+              </div>
+              {!logisticsForm.trackingId && !isDeliveredLogisticsLocked && Array.isArray(logisticsBatch) && logisticsBatch.length > 0 && (
+                <FreightCompare
+                  key={logisticsBatch?.[0]?.orderGuid || logisticsBatch?.[0]?._orderId || logisticsBatch?.[0]?.id}
+                  pincode={orderPincode}
+                  weightGrams={indiaPostSuggestion?.weight ? Number(indiaPostSuggestion.weight) : 0}
+                  weightFromMaster={!!indiaPostSuggestion?.weight}
+                  dims={indiaPostSuggestion?.length && indiaPostSuggestion?.breadth && indiaPostSuggestion?.height
+                    ? { l: Number(indiaPostSuggestion.length), b: Number(indiaPostSuggestion.breadth), h: Number(indiaPostSuggestion.height) } : undefined}
+                  invoiceAmount={orderInvoiceAmount}
+                  onUse={async (v, label, rateId) => {
+                    // the courier of the chosen rate goes into Courier Partner too (the name as it is in the Delivery Partner master), and
+                    // B2C / B2B follows the Delhivery service chosen
+                    const isIp = /^indiapost/.test(String(rateId));
+                    let partner = "";
+                    try {
+                      const r = await api.get("/dropdown/DELIVERY_PARTNER");
+                      const opts = Array.isArray(r.data?.data) ? r.data.data : [];
+                      const hit = opts.find((o) => (isIp ? /india\s*post|speed\s*post|indiapost/i : /delhivery/i).test(`${o.value} ${o.label}`));
+                      partner = hit ? String(hit.value) : "";
+                    } catch { /* the freight is still filled */ }
+                    setLogisticsForm((prev) => ({
+                      ...prev, freightCharges: String(v),
+                      ...(partner ? { courierPartner: partner } : {}),
+                      ...(!isIp && !prev.trackingId ? { shipmentMode: rateId === "delhivery_b2b" ? "B2B" : "B2C" } : {}),
+                    }));
+                    if (!isIp && !logisticsForm.trackingId) { setPickupLocations([]); setPickupLocation(""); }
+                    toast.success(`Freight Charges set to ₹${Number(v).toLocaleString("en-IN")} (${label})${partner ? ` and Courier Partner to ${partner}` : ""}`);
+                    if (!partner) toast.warning(`"${isIp ? "India Post" : "Delhivery"}" is not in the Delivery Partner list (Master Data), so Courier Partner was not filled.`);
+                    // the field is above this box: bring it into view and flash it, so the change is seen
+                    const el = document.getElementById("dispatch-freight-input");
+                    if (el) {
+                      el.scrollIntoView({ behavior: "smooth", block: "center" });
+                      el.classList.add("ring-4", "ring-emerald-300", "border-emerald-500");
+                      setTimeout(() => el.classList.remove("ring-4", "ring-emerald-300", "border-emerald-500"), 1600);
+                    }
+                  }}
+                />
+              )}
+              </AccordionSection>
+              <AccordionSection icon={Package} title="Courier booking & tracking" summary={logisticsForm.trackingId ? `Tracking ID ${logisticsForm.trackingId}` : ""} open={logSec.courier} onToggle={() => toggleLogSec("courier")}>
+              {isDelhiveryCourier && (
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Delhivery Service{logisticsForm.trackingId ? " (of this tracking ID)" : ""}</label>
+                  <div className="inline-flex rounded-xl border border-slate-200 p-1 bg-slate-50">
+                    {[["B2C", "B2C · Express / Surface parcel"], ["B2B", "B2B · LTL / freight"]].map(([mode, text]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        disabled={isDeliveredLogisticsLocked}
+                        onClick={() => chooseShipmentMode(mode)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50 ${logisticsForm.shipmentMode === mode ? "bg-indigo-600 text-white shadow-sm" : "text-slate-600 hover:bg-white"}`}
+                      >
+                        {text}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {isDelhiveryCourier && !isDeliveredLogisticsLocked && (
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Pickup Location</label>
+                  <div className="flex gap-2">
+                    <select
+                      className="w-full border p-2.5 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
+                      value={pickupLocation}
+                      onChange={(e) => setPickupLocation(e.target.value)}
+                    >
+                      {!pickupLocations.length && <option value="">Default (from Courier Settings)</option>}
+                      {pickupLocations.map((l) => <option key={l} value={l}>{l}</option>)}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddPickup(true)}
+                      className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold border border-indigo-200 text-indigo-700 hover:bg-indigo-50 whitespace-nowrap"
+                    >
+                      + New location
+                    </button>
+                  </div>
+                  {showAddPickup && (
+                    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4" onClick={() => !addingPickup && setShowAddPickup(false)}>
+                      <div className="w-full max-w-md bg-white rounded-2xl shadow-xl p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+                        <div>
+                          <h3 className="text-base font-bold text-slate-800">Add pickup location</h3>
+                          <p className="text-xs text-slate-500 mt-1">Enter the name exactly as it is registered in your Delhivery account (spelling, capitals and spaces must match).</p>
+                        </div>
+                        <input
+                          autoFocus
+                          className="w-full border p-2.5 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                          placeholder="e.g. Main Warehouse"
+                          value={newPickupName}
+                          onChange={(e) => setNewPickupName(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); handleAddPickupLocation(); } }}
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button type="button" disabled={addingPickup} onClick={() => setShowAddPickup(false)} className="px-4 py-2 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50">Cancel</button>
+                          <button type="button" disabled={addingPickup || !newPickupName.trim()} onClick={handleAddPickupLocation} className="px-4 py-2 rounded-xl text-sm font-bold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50">{addingPickup ? "Adding..." : "Add"}</button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {isDelhiveryCourier && !logisticsForm.trackingId && !isDeliveredLogisticsLocked && (
+                <CourierAccountGate key={isB2B ? "delhivery_b2b" : "delhivery_b2c"} provider={isB2B ? "delhivery_b2b" : "delhivery_b2c"} label="Delhivery account" onChange={onDelhiveryAccount} />
+              )}
+              {isDelhiveryCourier && !isB2B && !logisticsForm.trackingId && !isDeliveredLogisticsLocked && (
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl">
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Delivery address (from the order; change it if needed)</label>
+                  <textarea rows={2} className="w-full border p-2 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white" value={delAddress} onChange={(e) => setDelAddress(e.target.value)} placeholder="Full delivery address" />
+                  <p className="mt-1 text-[11px] text-slate-400">Used for this booking only; the order itself is not changed.</p>
+                </div>
+              )}
+              {isDelhiveryCourier && !isB2B && !logisticsForm.trackingId && !isDeliveredLogisticsLocked && (
+                <WeightLimitNote grams={indiaPostSuggestion?.weight} limit={COURIER_WEIGHT_LIMITS.delhiveryB2C} />
+              )}
+              {isDelhiveryCourier && isB2B && !logisticsForm.trackingId && !isDeliveredLogisticsLocked && (
+                <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
+                  <p className="text-xs font-bold text-slate-700 uppercase tracking-wide">B2B freight details</p>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    {[
+                      ["invoiceNumber", "Invoice number", "text", ""],
+                      ["invoiceAmount", "Invoice amount (₹)", "number", ""],
+                      ["ewaybill", "E-way bill (if above ₹50,000)", "text", ""],
+                      ["pincode", "Delivery pincode", "text", "6 digits"],
+                      ["city", "City", "text", ""],
+                      ["state", "State", "text", ""],
+                    ].map(([key, label, type, ph]) => (
+                      <div key={key}>
+                        <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">{label}</label>
+                        <input
+                          type={type}
+                          min={type === "number" ? "0" : undefined}
+                          step={type === "number" ? "any" : undefined}
+                          className="w-full border p-2 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
+                          placeholder={ph}
+                          value={b2b[key]}
+                          onChange={(e) => setB2b((p) => ({ ...p, [key]: e.target.value }))}
+                        />
+                      </div>
+                    ))}
+                    <div className="col-span-2 md:col-span-4">
+                      <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Delivery address (from the order; change it if needed)</label>
+                      <textarea rows={2} className="w-full border p-2 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white" value={delAddress} onChange={(e) => setDelAddress(e.target.value)} placeholder="Full delivery address" />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Payment</label>
+                      <select className="w-full border p-2 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white" value={b2b.paymentMode} onChange={(e) => setB2b((p) => ({ ...p, paymentMode: e.target.value }))}>
+                        <option value="Prepaid">Prepaid</option>
+                        <option value="COD">COD</option>
+                      </select>
+                    </div>
+                    {b2b.paymentMode === "COD" && (
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">COD amount (₹)</label>
+                        <input type="number" min="0" step="any" className="w-full border p-2 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white" value={b2b.codAmount} onChange={(e) => setB2b((p) => ({ ...p, codAmount: e.target.value }))} />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-indigo-100 bg-white p-3 space-y-2.5">
+                    <p className="text-[11px] font-bold uppercase tracking-wide text-indigo-700">Boxes</p>
+                    <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">No. of boxes</label>
+                        <input type="number" min="0" step="any" className="w-full border p-2 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white" placeholder="1"
+                          value={b2b.boxCount} onChange={(e) => setB2b((p) => ({ ...p, boxCount: e.target.value }))} />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">{extraBoxes.length ? "Weight of these boxes (kg)" : "Total weight (kg)"}</label>
+                        <input type="number" min="0" step="any" className="w-full border p-2 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white" placeholder="e.g. 12.5"
+                          value={b2b.weightKg} onChange={(e) => setB2b((p) => ({ ...p, weightKg: e.target.value }))} />
+                      </div>
+                      {[["l", "Box length (cm)"], ["b", "Box width (cm)"], ["h", "Box height (cm)"]].map(([k, label]) => (
+                        <div key={k}>
+                          <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">{label}</label>
+                          <input type="number" min="0" step="any" className={`w-full border p-2 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white ${!b2bDimsCm ? "border-amber-300" : ""}`} placeholder="cm"
+                            value={b2bDims[k]} onChange={(e) => setB2bDims((d) => ({ ...d, [k]: e.target.value }))} />
+                        </div>
+                      ))}
+                    </div>
+                    <p className={`text-[11px] font-semibold ${b2bDimsCm ? "text-slate-400" : "text-amber-700"}`}>
+                      {b2bDimsCm ? "Box size is from Item Master (Packing and weight) or what you typed. If it was typed, it is offered for saving after booking." : "Item Master has no box size for this item: enter length, width and height of one box so the freight is right (it is then offered for saving in Item Master)."}
+                    </p>
+                    {extraBoxes.map((x, i) => (
+                      <div key={i} className="grid grid-cols-2 md:grid-cols-6 gap-2 items-end rounded-xl border border-indigo-100 bg-indigo-50/40 p-2.5">
+                        {[["count", "Boxes of this kind", "1"], ["weightKg", "Weight of these boxes (kg)", "e.g. 8"], ["l", "Length (cm)", ""], ["b", "Width (cm)", ""], ["h", "Height (cm)", ""]].map(([k, label, ph]) => (
+                          <div key={k}>
+                            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">{label}</label>
+                            <input type="number" min="0" step="any" className="w-full border p-2 rounded-lg text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white" placeholder={ph}
+                              value={x[k]} onChange={(e) => setExtraBoxes((list) => list.map((row, j) => (j === i ? { ...row, [k]: e.target.value } : row)))} />
+                          </div>
+                        ))}
+                        <button type="button" onClick={() => setExtraBoxes((list) => list.filter((_, j) => j !== i))} className="rounded-lg border border-rose-200 px-2 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50">Remove</button>
+                      </div>
+                    ))}
+                    <button type="button" onClick={() => setExtraBoxes((list) => [...list, { count: "1", weightKg: "", l: "", b: "", h: "" }])} className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-50">
+                      + Add a different kind of box (other weight / size)
+                    </button>
+                    {b2bGroups && <p className="text-[11px] font-semibold text-slate-500">Total: {b2bTotalBoxes} boxes, {Math.round(b2bTotalGrams) / 1000} kg. The first kind is the fields in the first row above.</p>}
+                    <WeightLimitNote grams={b2bTotalGrams} limit={COURIER_WEIGHT_LIMITS.delhiveryB2B} />
+                  </div>
+                  <div className="flex items-center gap-3 flex-wrap text-xs">
+                    <button type="button" onClick={estimateFreight} disabled={freightInfo.busy}
+                      className="px-3 py-1.5 rounded-lg font-bold border border-indigo-200 text-indigo-700 hover:bg-indigo-50 disabled:opacity-50">
+                      {freightInfo.busy ? "Checking freight..." : "Check freight"}
+                    </button>
+                    {freightInfo.text && <span className="font-semibold text-indigo-700">{freightInfo.text} — filled in Freight Charges</span>}
+                    {freightInfo.error && <span className="text-red-600">{freightInfo.error}</span>}
+                    <CourierBalanceChip url="/delhivery-b2b/balance" refreshKey={logisticsForm.trackingId} className="ml-auto" />
+                  </div>
+                  <p className="text-[11px] text-slate-400">Receiver name, address and phone come from the order. The tracking ID will be the LR number Delhivery gives.</p>
+                </div>
+              )}
+              {isDelhiveryCourier && isB2B && b2bPendingJob && !logisticsForm.trackingId && (
+                <div className="p-3 bg-amber-50 border border-amber-100 rounded-xl text-xs flex items-center justify-between gap-3 flex-wrap">
+                  <span className="text-amber-800">Delhivery accepted the shipment and is still processing it (job {b2bPendingJob}). Do not create it again.</span>
+                  <button type="button" onClick={handleFetchB2BLr} disabled={isCreatingShipment} className="px-3 py-2 rounded-xl text-xs font-bold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50">
+                    {isCreatingShipment ? "Checking..." : "Fetch LR"}
+                  </button>
+                </div>
+              )}
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
+                  Tracking ID {isPorterCourier && <span className="text-slate-400 normal-case font-medium">(Optional)</span>}
+                </label>
+                <div className="flex gap-2">
+                  <input type="text" className="w-full border p-2.5 rounded-xl text-sm font-mono focus:ring-2 focus:ring-indigo-500 outline-none" placeholder={isPorterCourier ? "Optional for Porter" : "Enter tracking number"} value={logisticsForm.trackingId} onChange={(e) => setLogisticsForm({...logisticsForm, trackingId: e.target.value})} disabled={isDeliveredLogisticsLocked} />
+                  {isDelhiveryCourier && !(isB2B && b2bPendingJob && !logisticsForm.trackingId) && (
+                    <button
+                      type="button"
+                      onClick={logisticsForm.trackingId ? handleTrackDelhiveryShipment : handleCreateDelhiveryShipment}
+                      disabled={isCreatingShipment || isTrackingShipment || isDeliveredLogisticsLocked}
+                      className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {isCreatingShipment ? "Creating..." : isTrackingShipment ? "Tracking..." : logisticsForm.trackingId ? "Track" : `Create ${logisticsForm.shipmentMode} Shipment`}
+                    </button>
+                  )}
+                  {isDelhiveryCourier && logisticsForm.trackingId && isB2B && (
+                    <>
+                      <button type="button" onClick={() => handlePrintDelhiveryLabel("std")} disabled={labelBusy}
+                        className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold border border-indigo-200 text-indigo-700 hover:bg-indigo-50 disabled:opacity-50 whitespace-nowrap flex items-center gap-1.5">
+                        {labelBusy ? <Loader2 size={13} className="animate-spin" /> : <Printer size={13} />} Box labels
+                      </button>
+                      <button type="button" onClick={() => handlePrintDelhiveryLabel("std", "lr")} disabled={labelBusy}
+                        className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold border border-indigo-200 text-indigo-700 hover:bg-indigo-50 disabled:opacity-50 whitespace-nowrap flex items-center gap-1.5">
+                        <Printer size={13} /> LR copy
+                      </button>
+                    </>
+                  )}
+                  {isDelhiveryCourier && logisticsForm.trackingId && !isB2B && (
+                    <>
+                      <button type="button" onClick={handleCancelDelhiveryShipment} disabled={isCreatingShipment || isDeliveredLogisticsLocked}
+                        title="Cancels this booking at Delhivery; the order can then be booked again"
+                        className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold border border-red-200 text-red-700 hover:bg-red-50 disabled:opacity-50 whitespace-nowrap">
+                        Cancel shipment
+                      </button>
+                      <button type="button" onClick={() => handlePrintDelhiveryLabel("A4")} disabled={labelBusy}
+                        className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold border border-indigo-200 text-indigo-700 hover:bg-indigo-50 disabled:opacity-50 whitespace-nowrap flex items-center gap-1.5">
+                        {labelBusy ? <Loader2 size={13} className="animate-spin" /> : <Printer size={13} />} Label A4
+                      </button>
+                      <button type="button" onClick={() => handlePrintDelhiveryLabel("4R")} disabled={labelBusy}
+                        className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold border border-indigo-200 text-indigo-700 hover:bg-indigo-50 disabled:opacity-50 whitespace-nowrap flex items-center gap-1.5">
+                        <Printer size={13} /> Label 4x6
+                      </button>
+                    </>
+                  )}
+                </div>
+                {bookingStatus && (
+                  <div className={`mt-2 p-2.5 rounded-xl text-xs border flex items-start justify-between gap-2 ${
+                    bookingStatus.kind === "error" ? "bg-red-50 border-red-200 text-red-700"
+                      : bookingStatus.kind === "ok" ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                        : bookingStatus.kind === "info" ? "bg-amber-50 border-amber-200 text-amber-800"
+                          : "bg-slate-50 border-slate-200 text-slate-600"}`}>
+                    <span className="flex items-center gap-1.5">{bookingStatus.kind === "busy" && <Loader2 size={13} className="animate-spin" />}{bookingStatus.text}</span>
+                    {bookingStatus.kind !== "busy" && <button type="button" onClick={() => setBookingStatus(null)} className="font-bold opacity-60 hover:opacity-100">×</button>}
+                  </div>
+                )}
+                {shipmentTrackInfo && (
+                  <div className="mt-2 p-2.5 bg-indigo-50 border border-indigo-100 rounded-xl text-xs">
+                    <p className="font-bold text-indigo-700">{shipmentTrackInfo.status || "Unknown status"}</p>
+                    {shipmentTrackInfo.statusLocation && <p className="text-slate-500">{shipmentTrackInfo.statusLocation}</p>}
+                    {shipmentTrackInfo.statusDateTime && <p className="text-slate-400">{shipmentTrackInfo.statusDateTime}</p>}
+                  </div>
+                )}
+              </div>
+
+              <BookingConfirmModal
+                open={!!bookingConfirm}
+                title={bookingConfirm?.title}
+                rows={bookingConfirm?.rows}
+                amount={bookingConfirm?.amount ?? null}
+                amountNote={bookingConfirm?.amountNote}
+                warning={bookingConfirm?.warning}
+                onConfirm={() => answerBooking(true)}
+                onCancel={() => answerBooking(false)}
+              />
+
+              {isIndiaPostCourier && (
+                <IndiaPostDispatchPanel
+                  key={logisticsBatch?.[0]?.orderGuid || logisticsBatch?.[0]?._orderId}
+                  orderGuid={logisticsBatch?.[0]?.orderGuid || logisticsBatch?.[0]?._orderId}
+                  item={logisticsBatch?.[0]}
+                  suggested={indiaPostSuggestion}
+                  trackingId={logisticsForm.trackingId}
+                  disabled={isDeliveredLogisticsLocked}
+                  onReleased={() => { setLogisticsForm((prev) => ({ ...prev, trackingId: "" })); setShipmentTrackInfo(null); toast.success("Shipment released. You can book it again."); }}
+                  onCreated={(s) => { setLogisticsForm((prev) => ({ ...prev, trackingId: s.barcode, freightCharges: s.tariff != null ? s.tariff : prev.freightCharges })); offerSaveUnitPacking({ weightGrams: s.weight, dims: { l: s.length, b: s.breadth, h: s.height } }); }}
+                />
+              )}
+
+              {isDelhiveryCourier && logisticsForm.trackingId && !isDeliveredLogisticsLocked && (
+                <div className="p-4 bg-amber-50 rounded-2xl border border-amber-100">
+                  <label className="block text-xs font-bold text-amber-700 mb-2 uppercase tracking-wide flex items-center gap-2">
+                    <Truck size={14} /> Request Delhivery Pickup
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="date"
+                      className="border p-2 rounded-lg text-xs focus:ring-2 focus:ring-amber-500 outline-none"
+                      value={pickupForm.pickupDate}
+                      onChange={(e) => setPickupForm({ ...pickupForm, pickupDate: e.target.value })}
+                    />
+                    <input
+                      type="time"
+                      className="border p-2 rounded-lg text-xs focus:ring-2 focus:ring-amber-500 outline-none"
+                      value={pickupForm.pickupTime}
+                      onChange={(e) => setPickupForm({ ...pickupForm, pickupTime: e.target.value })}
+                    />
+                    <input
+                      type="number"
+                      min="1"
+                      className="border p-2 rounded-lg text-xs focus:ring-2 focus:ring-amber-500 outline-none"
+                      placeholder="Packages"
+                      value={pickupForm.packageCount}
+                      onChange={(e) => setPickupForm({ ...pickupForm, packageCount: e.target.value })}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRequestDelhiveryPickup}
+                    disabled={isRequestingPickup}
+                    className="mt-2 w-full px-3 py-2 rounded-xl text-xs font-bold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    {isRequestingPickup ? "Requesting..." : "Request Pickup"}
+                  </button>
+                  {pickupResult && (
+                    <p className={`mt-2 text-xs font-semibold ${pickupResult.ok ? "text-emerald-700" : "text-red-600"}`}>{pickupResult.message}</p>
+                  )}
+                </div>
+              )}
+
+              </AccordionSection>
+
+              {logisticsForm.logisticsStatus === "Delivered" && (
+                <AccordionSection icon={UploadCloud} title="Delivery proof (POD)" summary={logisticsForm.podFile ? logisticsForm.podFile.name : (logisticsForm.existingPodName ? "POD uploaded" : "")} required open={logSec.delivery} onToggle={() => toggleLogSec("delivery")}>
+                <div className="p-4 bg-orange-50 rounded-2xl border border-orange-100">
+                  <label className="block text-xs font-bold text-orange-700 mb-2 uppercase tracking-wide flex items-center gap-2">
+                    <UploadCloud size={14} /> Delivery Proof (POD)
+                  </label>
+                  {logisticsBatch?.some(item => item.podFilename) && !logisticsForm.dpodFile && (
+                    <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-lg px-2.5 py-1.5 mb-2 flex items-center gap-1.5">
+                      <CheckCircle size={12} /> POD already uploaded — choose a file below only to replace it.
+                    </p>
+                  )}
+                  <input
+                    type="file"
+                    onChange={handleFileChange}
+                    className="block w-full text-sm text-slate-500
+                      file:mr-4 file:py-2.5 file:px-4
+                      file:rounded-xl file:border-0
+                      file:text-sm file:font-semibold
+                      file:bg-orange-100 file:text-orange-700
+                      hover:file:bg-orange-200 transition cursor-pointer"
+                  />
+                  <p className="text-xs text-orange-600 mt-2">Required before marking any order as Delivered.</p>
+                  <div className="mt-4 pt-3 border-t border-orange-100">
+                    <label className="block text-xs font-bold text-orange-700 mb-1.5 uppercase tracking-wide">
+                      Delivered Date <span className="normal-case font-semibold text-orange-400">(optional)</span>
+                    </label>
+                    <input
+                      type="date"
+                      value={logisticsForm.deliveredDate || ""}
+                      max={new Date().toISOString().slice(0, 10)}
+                      onChange={(e) => setLogisticsForm((prev) => ({ ...prev, deliveredDate: e.target.value }))}
+                      className="w-full border border-orange-200 bg-white p-2 rounded-xl text-sm focus:ring-2 focus:ring-orange-400 outline-none"
+                    />
+                  </div>
+                </div>
+                </AccordionSection>
+              )}
+
+              <AccordionSection icon={Package} title="Packaging & installation" summary={logisticsForm.includePackaging === "yes" ? "Packaging cost included" : ""} open={logSec.packaging} onToggle={() => toggleLogSec("packaging")}>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <div className="p-4 bg-pink-50 rounded-2xl border border-pink-100">
+                  <div className="flex items-center justify-between mb-2">
+                    <label className="text-xs font-bold text-pink-700 flex items-center gap-2"><Package size={14} /> Include Packaging Cost?</label>
+                    <select className="text-xs border-pink-200 rounded-lg p-1 outline-none bg-white text-pink-700 font-bold" value={logisticsForm.includePackaging} onChange={handlePackagingToggle} disabled={isDeliveredLogisticsLocked}>
+                      <option value="no">No</option>
+                      <option value="yes">Yes</option>
+                    </select>
+                  </div>
+                  {logisticsForm.includePackaging === "yes" && (
+                    <input type="number" className="w-full border border-pink-200 p-2 rounded-xl text-sm focus:ring-2 focus:ring-pink-500 outline-none" placeholder="Enter packaging cost" value={logisticsForm.packagingCost} onChange={(e) => setLogisticsForm({...logisticsForm, packagingCost: e.target.value})} disabled={isDeliveredLogisticsLocked} />
+                  )}
+                </div>
+
+                <div className="p-4 bg-amber-50 rounded-2xl border border-amber-100">
+                  <label className="text-xs font-bold text-amber-700 flex items-center gap-2 mb-2"><RotateCcw size={14} /> Send Back to Billing</label>
+                  <p className="text-[10px] text-amber-600 mb-2">If information is incorrect, add a reason and send this back to Billing.</p>
+                  <input
+                    type="text"
+                    className="w-full border border-amber-200 p-2 rounded-xl text-sm focus:ring-2 focus:ring-amber-500 outline-none mb-3 bg-white"
+                    placeholder="Reason for sending back (Required)"
+                    value={logisticsForm.sendBackRemark}
+                    onChange={(e) => setLogisticsForm({...logisticsForm, sendBackRemark: e.target.value})}
+                    disabled={isDeliveredLogisticsLocked}
+                  />
+
+                  <button
+                    type="button"
+                    onClick={handleSendBackToBilling}
+                    disabled={!logisticsForm.sendBackRemark?.trim() || isDeliveredLogisticsLocked || isSendingBackToBilling}
+                    className="w-full py-2 bg-white border border-amber-300 text-amber-700 font-bold rounded-xl hover:bg-amber-100 transition shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {isSendingBackToBilling ? "Sending..." : "Send Back"}
+                  </button>
+                </div>
+              </div>
+              </AccordionSection>
+
+              <div className="flex gap-3 pt-3 pb-1 sticky bottom-0 bg-white border-t border-slate-100">
+                <button type="button" onClick={() => setLogisticsBatch(null)} className="flex-1 py-3 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200 transition">Cancel</button>
+                {logisticsBatch?.[0]?._orderId && (
+                  <button type="button" onClick={() => setMailFor({ orderGuid: logisticsBatch[0]._orderId, label: logisticsBatch[0].orderid || logisticsBatch[0].customer || "", auto: false })}
+                    title="Write or send a mail for this order (tracking mail, warranty mail, any template)"
+                    className="flex-1 py-3 bg-white border border-indigo-200 text-indigo-700 font-bold rounded-xl hover:bg-indigo-50 transition flex items-center justify-center gap-1.5"><Mail size={15} /> Send mail</button>
+                )}
+                <button type="submit" disabled={isSavingLogistics} className="flex-1 py-3 bg-indigo-600 text-white font-bold rounded-xl hover:bg-indigo-700 transition shadow-lg shadow-indigo-200 disabled:opacity-50 disabled:cursor-not-allowed">{isSavingLogistics ? "Saving..." : "Save Update"}</button>
+              </div>
+            </form>
+        </div>
+        }
+      />
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6 pb-24 space-y-6 relative">
@@ -1076,6 +2100,19 @@ export default function Dispatch({
             </select>
             <ChevronDown size={13} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
           </div>
+          <div className="relative">
+            <select
+              value={freightFilter}
+              onChange={(e) => { setFreightFilter(e.target.value); setCurrentPage(1); }}
+              className="appearance-none border border-slate-200 bg-white pl-3 pr-8 py-2.5 rounded-xl text-xs font-bold text-slate-700 focus:ring-2 focus:ring-amber-500 outline-none shadow-sm cursor-pointer"
+              title="Freight charges added on the order or not"
+            >
+              <option value="All">Freight: All</option>
+              <option value="added">Freight added</option>
+              <option value="none">Freight not added</option>
+            </select>
+            <ChevronDown size={13} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          </div>
           <DayFilterSelect
             value={dayFilter}
             onChange={(v) => { setDayFilter(v); setCurrentPage(1); }}
@@ -1086,6 +2123,15 @@ export default function Dispatch({
           />
           <button onClick={toggleSelectionMode} className={`flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-medium transition-all ${isSelectionMode ? "bg-slate-800 text-white shadow-lg" : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 shadow-sm"}`}>{isSelectionMode ? <X size={14} /> : <CheckSquare size={14} />}{isSelectionMode ? "Cancel" : "Select"}</button>
         </div>
+        <FilterChips
+          onClearAll={clearAllFilters}
+          chips={[
+            platformFilter !== "All" && { key: "platform", label: "Platform", value: platformFilter, onClear: () => { setPlatformFilter("All"); setCurrentPage(1); } },
+            courierFilter !== "All" && { key: "delivery", label: "Delivery", value: courierFilter === "__none__" ? "Not assigned" : (courierOptions.find((c) => c.key === courierFilter)?.label || courierFilter), onClear: () => { setCourierFilter("All"); setCurrentPage(1); } },
+            freightFilter !== "All" && { key: "freight", label: "Freight", value: freightFilter === "added" ? "Added" : "Not added", onClear: () => { setFreightFilter("All"); setCurrentPage(1); } },
+            dayFilter !== "all" && { key: "date", label: "Date", value: dayFilter === "custom" ? [customStart, customEnd].filter(Boolean).join(" to ") || "Custom" : (dayOptionList.find((o) => o.key === dayFilter)?.label || dayFilter), onClear: () => { setDayFilter("all"); setCustomStart(""); setCustomEnd(""); setCurrentPage(1); } },
+          ].filter(Boolean)}
+        />
       </div>
 
       <div className={`bg-white rounded-2xl border shadow-sm overflow-hidden ${currentTabTheme.container}`}>
@@ -1106,9 +2152,9 @@ export default function Dispatch({
                 {!isSelectionMode && <th className="w-24 p-3 text-center">Action</th>}
               </tr>
             </thead>
-            <tbody className={`divide-y ${currentTabTheme.divider}`}>
+            <tbody key={activeTabView} className={`ims-fade divide-y ${currentTabTheme.divider}`}>
               {currentDispatches.length === 0 ? (
-                <tr><td colSpan="100" className="p-12 text-center text-sm font-medium text-slate-400">No records found.</td></tr>
+                <tr><td colSpan="100" className="p-4"><EmptyState icon={Package} title="No records found" hint="Try different search criteria" actionLabel={anyFilterOn || searchTerm ? "Clear filters and search" : undefined} onAction={clearAllFilters} /></td></tr>
               ) : (
                 currentDispatches.map((group, index) => {
                   const item = group[0];
@@ -1129,21 +2175,10 @@ export default function Dispatch({
                     // multiply by quantity or it undercounts those lines.
                     return sum + (Number(i.sellingPrice) || 0) * (Number(i.quantity) || 1);
                   }, 0);
-                  const statusColors = {
-                    Delivered: "bg-green-100 text-green-700 border-green-200",
-                    Completed: "bg-green-100 text-green-700 border-green-200",
-                    RTO: "bg-red-100 text-red-700 border-red-200",
-                    "Delivery in Process": "bg-blue-100 text-blue-700 border-blue-200",
-                    "Ready for Pickup": "bg-amber-100 text-amber-700 border-amber-200",
-                    "Packing in Process": "bg-cyan-100 text-cyan-700 border-cyan-200",
-                    "Send for Billing": "bg-indigo-100 text-indigo-700 border-indigo-200",
-                    Billed: "bg-emerald-100 text-emerald-700 border-emerald-200",
-                    "Order Cancelled": "bg-red-100 text-red-700 border-red-200"
-                  };
                   let displayStatus = getEffectiveDispatchStatus(item) || "Packing in Process";
                   if (item.status === "Order Cancelled") displayStatus = "Cancelled";
                   if (displayStatus === "Ready for Dispatch") displayStatus = "Packing in Process";
-                  const statusStyle = statusColors[displayStatus] || statusColors[item.status] || "bg-slate-100 text-slate-600";
+                  const statusStyle = statusChipClass(displayStatus === "Cancelled" ? "Order Cancelled" : displayStatus);
                   const rowUrgencyClass = getRowUrgencyClasses(group);
                   const deadlineDate = item.lastDeliveryDate;
                   const urgencyInfo = getDeadlineUrgency(deadlineDate, getEffectiveDispatchStatus(item));
@@ -1151,7 +2186,7 @@ export default function Dispatch({
                   const hoverRowClass = isCancelled ? TAB_THEMES.cancelled.hoverRow : currentTabTheme.hoverRow;
                   const [colorClass, intensity] = (item.rowColor || "").split("|");
                   return (
-                    <tr key={index} style={{ "--row-opacity": intensity ? parseInt(intensity) / 100 : undefined }} className={`transition-all ${rowUrgencyClass} ${isSelected ? selectedRowClass : !rowUrgencyClass ? hoverRowClass : (urgencyInfo.level === "overdue" || urgencyInfo.level === "today" ? "hover:bg-red-100/70" : urgencyInfo.level === "critical" ? "hover:bg-orange-100/50" : "hover:bg-amber-100/50")} ${colorClass || (item.rowColor && !item.rowColor.includes('|') ? item.rowColor : '')}`} onClick={() => isSelectionMode && handleSelectOne(index)}>
+                    <tr key={index} style={{ "--row-opacity": intensity ? parseInt(intensity) / 100 : undefined, backgroundColor: tagRowBackground(item.tags) }} className={`transition-all ${rowUrgencyClass} ${isSelected ? selectedRowClass : !rowUrgencyClass ? hoverRowClass : (urgencyInfo.level === "overdue" || urgencyInfo.level === "today" ? "hover:bg-red-100/70" : urgencyInfo.level === "critical" ? "hover:bg-orange-100/50" : "hover:bg-amber-100/50")} ${colorClass || (item.rowColor && !item.rowColor.includes('|') ? item.rowColor : '')}`} onClick={() => isSelectionMode && handleSelectOne(index)}>
                       {isSelectionMode && <td className="p-3 text-center"><input type="checkbox" checked={isSelected} onChange={() => handleSelectOne(index)} onClick={(e) => e.stopPropagation()} className="w-4 h-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500" /></td>}
                       <td className="p-3 text-center text-slate-400 font-medium">{(currentPage - 1) * itemsPerPage + index + 1}</td>
                       <td className="p-3">
@@ -1189,49 +2224,7 @@ export default function Dispatch({
             </tbody>
           </table>
         </div>
-          <div className="flex flex-col sm:flex-row items-center justify-between px-4 py-3 border-t border-slate-100 bg-slate-50 gap-3">
-            <div className="text-xs text-slate-500 flex items-center gap-2">
-              <span>Showing <strong>{(currentPage - 1) * itemsPerPage + 1}</strong> to <strong>{Math.min(currentPage * itemsPerPage, allGroupedDispatches.length)}</strong> of <strong>{allGroupedDispatches.length}</strong> entries</span>
-              <select 
-                className="border border-slate-200 rounded-lg p-1 text-xs focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
-                value={itemsPerPage}
-                onChange={(e) => {
-                  setItemsPerPage(Number(e.target.value));
-                  setCurrentPage(1);
-                }}
-              >
-                <option value={10}>10 per page</option>
-                <option value={20}>20 per page</option>
-                <option value={50}>50 per page</option>
-                <option value={100}>100 per page</option>
-              </select>
-            </div>
-            <div className="flex items-center gap-2">
-              <button onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))} disabled={currentPage === 1} className="p-1.5 rounded-lg hover:bg-white disabled:opacity-50 border border-transparent hover:border-slate-200"><ChevronLeft size={16} /></button>
-              
-              <div className="flex items-center gap-1">
-                {[...Array(totalPages)].map((_, i) => {
-                  const pageNum = i + 1;
-                  if (pageNum === 1 || pageNum === totalPages || (pageNum >= currentPage - 1 && pageNum <= currentPage + 1)) {
-                    return (
-                      <button
-                        key={i}
-                        onClick={() => setCurrentPage(pageNum)}
-                        className={`w-7 h-7 flex items-center justify-center rounded-lg text-xs font-bold transition-all ${currentPage === pageNum ? "bg-indigo-600 text-white shadow-md shadow-indigo-100" : "text-slate-600 hover:bg-white hover:border-slate-200 border border-transparent"}`}
-                      >
-                        {pageNum}
-                      </button>
-                    );
-                  } else if (pageNum === currentPage - 2 || pageNum === currentPage + 2) {
-                    return <span key={i} className="text-slate-400 text-xs">...</span>;
-                  }
-                  return null;
-                })}
-              </div>
-
-              <button onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))} disabled={currentPage === totalPages} className="p-1.5 rounded-lg hover:bg-white disabled:opacity-50 border border-transparent hover:border-slate-200"><ChevronRight size={16} /></button>
-            </div>
-          </div>
+          <Pagination currentPage={currentPage} pageSize={itemsPerPage} totalRecords={allGroupedDispatches.length} onPageChange={setCurrentPage} onPageSizeChange={(n) => { setItemsPerPage(n); setCurrentPage(1); }} />
       </div>
 
       {selectedIndices.length > 0 && (
@@ -1400,193 +2393,7 @@ export default function Dispatch({
         </div>
       )}
 
-      {logisticsBatch && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-3xl overflow-hidden animate-in zoom-in duration-200 max-h-[90vh] flex flex-col">
-            <div className="bg-slate-50 p-4 border-b border-slate-100 flex justify-between items-center shrink-0">
-              <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2"><Truck className="text-indigo-600" size={20} /> Update Logistics</h3>
-              <button onClick={() => setLogisticsBatch(null)} className="p-2 hover:bg-slate-200 rounded-full transition"><X size={20} className="text-slate-500" /></button>
-            </div>
-            <form onSubmit={handleSaveLogistics} className="p-6 space-y-4 overflow-y-auto">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Dispatch Date</label>
-                  <input type="date" className="w-full border p-2.5 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none" value={logisticsForm.dispatchDate} onChange={(e) => setLogisticsForm({...logisticsForm, dispatchDate: e.target.value})} disabled={isDeliveredLogisticsLocked} />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Courier Partner</label>
-                  <MasterDropdown
-                    code="DELIVERY_PARTNER"
-                    placeholder="Select Partner"
-                    value={logisticsForm.courierPartner}
-                    onChange={(e) => setLogisticsForm({...logisticsForm, courierPartner: e.target.value})}
-                    className="w-full border p-2.5 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
-                    disabled={isDeliveredLogisticsLocked}
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Freight Charges (₹)</label>
-                  <input type="number" className="w-full border p-2.5 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="0" value={logisticsForm.freightCharges} onChange={(e) => setLogisticsForm({...logisticsForm, freightCharges: e.target.value})} disabled={isDeliveredLogisticsLocked} />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Logistics Status</label>
-                  <MasterDropdown
-                    code="LOGISTICS_STAT"
-                    placeholder="Select Status"
-                    value={logisticsForm.logisticsStatus}
-                    onChange={(e) => setLogisticsForm({...logisticsForm, logisticsStatus: e.target.value})}
-                    className="w-full border p-2.5 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500 outline-none bg-white"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">
-                  Tracking ID {isPorterCourier && <span className="text-slate-400 normal-case font-medium">(Optional)</span>}
-                </label>
-                <div className="flex gap-2">
-                  <input type="text" className="w-full border p-2.5 rounded-xl text-sm font-mono focus:ring-2 focus:ring-indigo-500 outline-none" placeholder={isPorterCourier ? "Optional for Porter" : "Enter tracking number"} value={logisticsForm.trackingId} onChange={(e) => setLogisticsForm({...logisticsForm, trackingId: e.target.value})} disabled={isDeliveredLogisticsLocked} />
-                  {isDelhiveryCourier && (
-                    <button
-                      type="button"
-                      onClick={logisticsForm.trackingId ? handleTrackDelhiveryShipment : handleCreateDelhiveryShipment}
-                      disabled={isCreatingShipment || isTrackingShipment || isDeliveredLogisticsLocked}
-                      className="shrink-0 px-3 py-2 rounded-xl text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap"
-                    >
-                      {isCreatingShipment ? "Creating..." : isTrackingShipment ? "Tracking..." : logisticsForm.trackingId ? "Track" : `Create ${logisticsForm.shipmentMode} Shipment`}
-                    </button>
-                  )}
-                </div>
-                {shipmentTrackInfo && (
-                  <div className="mt-2 p-2.5 bg-indigo-50 border border-indigo-100 rounded-xl text-xs">
-                    <p className="font-bold text-indigo-700">{shipmentTrackInfo.status || "Unknown status"}</p>
-                    {shipmentTrackInfo.statusLocation && <p className="text-slate-500">{shipmentTrackInfo.statusLocation}</p>}
-                    {shipmentTrackInfo.statusDateTime && <p className="text-slate-400">{shipmentTrackInfo.statusDateTime}</p>}
-                  </div>
-                )}
-              </div>
-
-              {isDelhiveryCourier && logisticsForm.trackingId && !isDeliveredLogisticsLocked && (
-                <div className="p-4 bg-amber-50 rounded-2xl border border-amber-100">
-                  <label className="block text-xs font-bold text-amber-700 mb-2 uppercase tracking-wide flex items-center gap-2">
-                    <Truck size={14} /> Request Delhivery Pickup
-                  </label>
-                  <div className="grid grid-cols-3 gap-2">
-                    <input
-                      type="date"
-                      className="border p-2 rounded-lg text-xs focus:ring-2 focus:ring-amber-500 outline-none"
-                      value={pickupForm.pickupDate}
-                      onChange={(e) => setPickupForm({ ...pickupForm, pickupDate: e.target.value })}
-                    />
-                    <input
-                      type="time"
-                      className="border p-2 rounded-lg text-xs focus:ring-2 focus:ring-amber-500 outline-none"
-                      value={pickupForm.pickupTime}
-                      onChange={(e) => setPickupForm({ ...pickupForm, pickupTime: e.target.value })}
-                    />
-                    <input
-                      type="number"
-                      min="1"
-                      className="border p-2 rounded-lg text-xs focus:ring-2 focus:ring-amber-500 outline-none"
-                      placeholder="Packages"
-                      value={pickupForm.packageCount}
-                      onChange={(e) => setPickupForm({ ...pickupForm, packageCount: e.target.value })}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleRequestDelhiveryPickup}
-                    disabled={isRequestingPickup}
-                    className="mt-2 w-full px-3 py-2 rounded-xl text-xs font-bold bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
-                  >
-                    {isRequestingPickup ? "Requesting..." : "Request Pickup"}
-                  </button>
-                  {pickupResult && (
-                    <p className={`mt-2 text-xs font-semibold ${pickupResult.ok ? "text-emerald-700" : "text-red-600"}`}>{pickupResult.message}</p>
-                  )}
-                </div>
-              )}
-
-              {logisticsForm.logisticsStatus === "Delivered" && (
-                <div className="p-4 bg-orange-50 rounded-2xl border border-orange-100">
-                  <label className="block text-xs font-bold text-orange-700 mb-2 uppercase tracking-wide flex items-center gap-2">
-                    <UploadCloud size={14} /> Delivery Proof (POD)
-                  </label>
-                  {logisticsBatch?.some(item => item.podFilename) && !logisticsForm.dpodFile && (
-                    <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-100 rounded-lg px-2.5 py-1.5 mb-2 flex items-center gap-1.5">
-                      <CheckCircle size={12} /> POD already uploaded — choose a file below only to replace it.
-                    </p>
-                  )}
-                  <input
-                    type="file"
-                    onChange={handleFileChange}
-                    className="block w-full text-sm text-slate-500
-                      file:mr-4 file:py-2.5 file:px-4
-                      file:rounded-xl file:border-0
-                      file:text-sm file:font-semibold
-                      file:bg-orange-100 file:text-orange-700
-                      hover:file:bg-orange-200 transition cursor-pointer"
-                  />
-                  <p className="text-xs text-orange-600 mt-2">Required before marking any order as Delivered.</p>
-                  <div className="mt-4 pt-3 border-t border-orange-100">
-                    <label className="block text-xs font-bold text-orange-700 mb-1.5 uppercase tracking-wide">
-                      Delivered Date <span className="normal-case font-semibold text-orange-400">(optional)</span>
-                    </label>
-                    <input
-                      type="date"
-                      value={logisticsForm.deliveredDate || ""}
-                      max={new Date().toISOString().slice(0, 10)}
-                      onChange={(e) => setLogisticsForm((prev) => ({ ...prev, deliveredDate: e.target.value }))}
-                      className="w-full border border-orange-200 bg-white p-2 rounded-xl text-sm focus:ring-2 focus:ring-orange-400 outline-none"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-                <div className="p-4 bg-pink-50 rounded-2xl border border-pink-100">
-                  <div className="flex items-center justify-between mb-2">
-                    <label className="text-xs font-bold text-pink-700 flex items-center gap-2"><Package size={14} /> Include Packaging Cost?</label>
-                    <select className="text-xs border-pink-200 rounded-lg p-1 outline-none bg-white text-pink-700 font-bold" value={logisticsForm.includePackaging} onChange={handlePackagingToggle} disabled={isDeliveredLogisticsLocked}>
-                      <option value="no">No</option>
-                      <option value="yes">Yes</option>
-                    </select>
-                  </div>
-                  {logisticsForm.includePackaging === "yes" && (
-                    <input type="number" className="w-full border border-pink-200 p-2 rounded-xl text-sm focus:ring-2 focus:ring-pink-500 outline-none" placeholder="Enter packaging cost" value={logisticsForm.packagingCost} onChange={(e) => setLogisticsForm({...logisticsForm, packagingCost: e.target.value})} disabled={isDeliveredLogisticsLocked} />
-                  )}
-                </div>
-
-                <div className="p-4 bg-amber-50 rounded-2xl border border-amber-100">
-                  <label className="text-xs font-bold text-amber-700 flex items-center gap-2 mb-2"><RotateCcw size={14} /> Send Back to Billing</label>
-                  <p className="text-[10px] text-amber-600 mb-2">If information is incorrect, add a reason and send this back to Billing.</p>
-                  <input
-                    type="text"
-                    className="w-full border border-amber-200 p-2 rounded-xl text-sm focus:ring-2 focus:ring-amber-500 outline-none mb-3 bg-white"
-                    placeholder="Reason for sending back (Required)"
-                    value={logisticsForm.sendBackRemark}
-                    onChange={(e) => setLogisticsForm({...logisticsForm, sendBackRemark: e.target.value})}
-                    disabled={isDeliveredLogisticsLocked}
-                  />
-
-                  <button
-                    type="button"
-                    onClick={handleSendBackToBilling}
-                    disabled={!logisticsForm.sendBackRemark?.trim() || isDeliveredLogisticsLocked || isSendingBackToBilling}
-                    className="w-full py-2 bg-white border border-amber-300 text-amber-700 font-bold rounded-xl hover:bg-amber-100 transition shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    {isSendingBackToBilling ? "Sending..." : "Send Back"}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex gap-3 pt-2">
-                <button type="button" onClick={() => setLogisticsBatch(null)} className="flex-1 py-3 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200 transition">Cancel</button>
-                <button type="submit" disabled={isSavingLogistics} className="flex-1 py-3 bg-indigo-600 text-white font-bold rounded-xl hover:bg-indigo-700 transition shadow-lg shadow-indigo-200 disabled:opacity-50 disabled:cursor-not-allowed">{isSavingLogistics ? "Saving..." : "Save Update"}</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {mailFor && <DispatchMailModal orderGuid={mailFor.orderGuid} label={mailFor.label} auto={mailFor.auto} onClose={() => setMailFor(null)} />}
 
       {viewOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-in fade-in duration-200">
@@ -1604,6 +2411,10 @@ export default function Dispatch({
                   <span>Order: {viewOrder[0].orderDate ? format(new Date(viewOrder[0].orderDate), "dd MMM yyyy") : "-"}</span>
                   <span className="text-slate-300">•</span>
                   <span>Dispatch: {viewOrder[0].dispatchDate ? format(new Date(viewOrder[0].dispatchDate), "dd MMM yyyy") : "-"}</span>
+                  {viewOrder[0]._orderId && (
+                    <button type="button" onClick={() => setMailFor({ orderGuid: viewOrder[0]._orderId, label: viewOrder[0].orderid || viewOrder[0].customer || "", auto: false })}
+                      className="ml-2 flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-50"><Mail size={13} /> Send mail</button>
+                  )}
                 </div>
               </div>
               <button 
@@ -1615,6 +2426,9 @@ export default function Dispatch({
             </div>
 
             <div className="flex-1 overflow-y-auto p-6 space-y-8 bg-white">
+              {/* What the buyer ordered (GeM contract) next to what is being sent */}
+              <OrderedVsSent orderid={viewOrder[0].orderid} bid={viewOrder[0].bidNumber} items={viewOrder} />
+
               {/* Product List Section */}
               <section>
                 <h3 className="text-sm font-black text-slate-800 uppercase tracking-widest mb-4 flex items-center gap-2 border-l-4 border-indigo-500 pl-3">
@@ -1633,26 +2447,35 @@ export default function Dispatch({
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {viewOrder.map((item, i) => {
-                        const { serial, model } = getDetails(item.serialNumberId || item.serialNumberGuid || item.serialGuid || item.serialId, item);
+                        const { serial, model: lookedUpModel } = getDetails(item.serialNumberId || item.serialNumberGuid || item.serialGuid || item.serialId, item);
+                        // A non-serialized line has no serial to look the model up from — use the item's own name
+                        // (same as the dispatch list does) and show its quantity instead of "N/A".
+                        const isNonSerialized = serial === "N/A" && !item.serialNumberId && !item.serialNumberGuid && !item.serialGuid && !item.serialId;
+                        const model = item.modelName || (lookedUpModel !== "-" ? lookedUpModel : "") || item.itemName || "-";
                         return (
                           <tr key={i} className="hover:bg-slate-50/50 transition-colors">
                             <td className="px-6 py-4 text-slate-400 font-medium">{i + 1}</td>
-                            <td className="px-6 py-4 font-bold text-slate-700">{model}</td>
-                            <td className="px-6 py-4 font-mono font-bold text-indigo-600">{serial}</td>
+                            <td className="px-6 py-4 font-bold text-slate-700">
+                              {model}
+                              {item.companyName && <span className="block text-[11px] font-medium text-slate-400">{item.companyName}</span>}
+                            </td>
+                            <td className="px-6 py-4 font-mono font-bold text-indigo-600">
+                              {isNonSerialized ? (
+                                <span className="font-sans text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">Non-serialized · Qty {Number(item.quantity) || 1}</span>
+                              ) : serial}
+                            </td>
                             <td className="px-6 py-4">
-                              <span className={`px-2.5 py-1 rounded-full text-xs font-bold border ${
-                                getEffectiveDispatchStatus(item) === "Delivered" || getEffectiveDispatchStatus(item) === "Completed" ? "bg-green-50 text-green-700 border-green-200" :
-                                getEffectiveDispatchStatus(item) === "POD Pending" ? "bg-amber-50 text-amber-700 border-amber-200" :
-                                getEffectiveDispatchStatus(item) === "Packing in Process" ? "bg-cyan-50 text-cyan-700 border-cyan-200" :
-                                getEffectiveDispatchStatus(item) === "Ready for Pickup" ? "bg-amber-50 text-amber-700 border-amber-200" :
-                                getEffectiveDispatchStatus(item) === "Delivery in Process" || getEffectiveDispatchStatus(item) === "In Transit" || getEffectiveDispatchStatus(item) === "Pickup Scheduled" ? "bg-blue-50 text-blue-700 border-blue-200" :
-                                getEffectiveDispatchStatus(item) === "RTO" || getEffectiveDispatchStatus(item) === "Returned" || getEffectiveDispatchStatus(item) === "Order Cancelled" ? "bg-red-50 text-red-700 border-red-200" :
-                                "bg-slate-50 text-slate-700 border-slate-200"
-                              }`}>
+                              <span className={`px-2.5 py-1 rounded-full text-xs font-bold border ${statusChipClass(getEffectiveDispatchStatus(item))}`}>
                                 {getEffectiveDispatchStatus(item)}
                               </span>
                             </td>
-                            <td className="px-6 py-4 text-right font-black text-slate-700">₹{Number(item.sellingPrice).toLocaleString()}</td>
+                            <td className="px-6 py-4 text-right font-black text-slate-700">
+                              {/* sellingPrice is per unit - a non-serialized line can hold several units, so show the line total */}
+                              ₹{((Number(item.sellingPrice) || 0) * (Number(item.quantity) || 1)).toLocaleString()}
+                              {(Number(item.quantity) || 1) > 1 && (
+                                <span className="block text-[11px] font-medium text-slate-400">{Number(item.quantity)} × ₹{Number(item.sellingPrice).toLocaleString()}</span>
+                              )}
+                            </td>
                           </tr>
                         );
                       })}
@@ -1733,6 +2556,7 @@ export default function Dispatch({
                               </div>
                             </>
                           )}
+                          <OrderStageRemarks key={viewOrder[0]._orderId || viewOrder[0].guid} order={viewOrder[0]} field="dispatch" onSaved={() => onRefresh && onRefresh()} />
                         </>
                       );
                     })()}

@@ -4,10 +4,12 @@ import { useSearchParams, useRouter } from "next/navigation";
 import Swal from "sweetalert2";
 import axios from "axios";
 import { Plus, Loader2, ArrowLeft, Trash2, Barcode } from "lucide-react";
+import { useCanDelete } from "@/lib/client/useCanDelete";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "";
 
 const VariantBarcode = () => {
+  const canDelete = useCanDelete("item");
   const router = useRouter();
   const searchParams = useSearchParams();
   const rawVariantId = searchParams.get("itemVariantId");
@@ -258,6 +260,7 @@ const VariantBarcode = () => {
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200">
                 
+                <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider w-12">#</th>
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider">Barcode</th>
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider text-center">PCS Qty</th>
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider text-center w-32">Action</th>
@@ -267,6 +270,7 @@ const VariantBarcode = () => {
               {barcodes.length > 0 ? (
                 barcodes.map((b, index) => (
                   <tr key={b.BarcodeId || index} className="border-b border-slate-100 hover:bg-indigo-50/30 transition-colors">
+                    <td className="px-4 py-3 text-xs font-bold text-slate-400 tabular-nums">{index + 1}</td>
                     
                     <td className="py-4 px-6 text-sm font-bold text-slate-800 font-mono">
                       <span className="bg-slate-100 px-3 py-1.5 rounded-lg border border-slate-200">
@@ -277,12 +281,14 @@ const VariantBarcode = () => {
                       {b.SubUnitQty}
                     </td>
                     <td className="py-4 px-6 text-center">
+                      {canDelete && (
                       <button 
                         onClick={() => handleDeleteBarcode(b.BarcodeId)}
                         className="bg-red-50 border border-red-100 hover:bg-red-100 text-red-600 px-3 py-1.5 rounded-lg text-xs font-bold transition-all shadow-sm flex items-center gap-1 mx-auto"
                       >
                         <Trash2 size={14} /> Delete
                       </button>
+                      )}
                     </td>
                   </tr>
                 ))

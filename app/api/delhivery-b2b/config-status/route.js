@@ -7,7 +7,7 @@ export const GET = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   requireAuth(user);
 
-  const config = getB2BConfig();
+  const config = await getB2BConfig();
   const cachedAuth = getCachedB2BAuth();
   return NextResponse.json({
     usernameConfigured: Boolean(config.username),

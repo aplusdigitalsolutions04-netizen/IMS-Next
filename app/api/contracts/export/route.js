@@ -44,7 +44,17 @@ const toDateCell = (val) => {
   return `${y}-${m}-${day}`;
 };
 
-export const GET = withErrorHandling(async (request) => {
+// GET = every contract of the company; POST { guids } = only those contracts (the ones the list on screen is showing, after its
+// filters and tab), so the file matches what the person sees.
+export const GET = withErrorHandling(async (request) => buildExport(request, null));
+export const POST = withErrorHandling(async (request) => {
+  let body = {};
+  try { body = await request.json(); } catch { body = {}; }
+  const guids = Array.isArray(body.guids) ? body.guids.map(String).filter(Boolean) : null;
+  return buildExport(request, guids);
+});
+
+async function buildExport(request, onlyGuids) {
   const user = await authenticateRequest(request);
   requireCompany(user);
   requirePermission(user, "contracts", "You do not have permission to access contracts.");
@@ -53,9 +63,11 @@ export const GET = withErrorHandling(async (request) => {
   const companyGuid = resolveScopedCompanyGuid(user, request);
   const clause = companyGuid ? "AND companyGuid = ?" : "";
   const params = companyGuid ? [companyGuid] : [];
+  const only = onlyGuids ? "AND guid IN (?)" : "";
+  if (onlyGuids) params.push(onlyGuids.length ? onlyGuids : ["-"]);
 
   const [contracts] = await mysqlPool.query(
-    `SELECT * FROM contracts WHERE isDeleted = 0 ${clause} ORDER BY createdAt DESC`,
+    `SELECT * FROM contracts WHERE isDeleted = 0 ${clause} ${only} ORDER BY createdAt DESC`,
     params
   );
 
@@ -110,13 +122,34 @@ export const GET = withErrorHandling(async (request) => {
   worksheet["!cols"] = Object.keys(rows[0] || { "Contract Number": "" }).map(() => ({ wch: 20 }));
 
   const workbook = xlsx.utils.book_new();
+  // Sheet 1 stays exactly as the import expects it (one row per product). Sheet 2 is the plain list: ONE ROW PER CONTRACT, so the
+  // number of contracts can be counted at a glance (the first sheet has more rows than contracts when a contract has several products).
   xlsx.utils.book_append_sheet(workbook, worksheet, "Contracts");
+  const listRows = contracts.map((c, i) => {
+    const prods = parseProducts(c.products);
+    return {
+      "#": i + 1,
+      "Contract Number": c.contractNumber || "",
+      "Generated Date": toDateCell(c.generatedDate),
+      "Organisation": c.organisation || "",
+      "Status": c.status === "Cancelled" ? "Cancelled" : "Active",
+      "Products": prods.length,
+      "Total Quantity": prods.reduce((n, p) => n + (Number(p.quantity) || 0), 0),
+      "Total Value": Math.round(prods.reduce((n, p) => n + (Number(p.totalValue) || 0), 0) * 100) / 100,
+    };
+  });
+  const listSheet = xlsx.utils.json_to_sheet(listRows.length ? listRows : [{ "#": "", "Contract Number": "" }]);
+  listSheet["!cols"] = [6, 26, 14, 40, 12, 10, 14, 16].map((wch) => ({ wch }));
+  xlsx.utils.book_append_sheet(workbook, listSheet, "Contract list");
 
   const buffer = xlsx.write(workbook, { type: "buffer", bookType: "xlsx" });
   return new NextResponse(buffer, {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "Content-Disposition": `attachment; filename=contracts_export_${Date.now()}.xlsx`,
+      "X-Contract-Count": String(contracts.length),
+      "X-Row-Count": String(rows.length),
+      "Access-Control-Expose-Headers": "X-Contract-Count, X-Row-Count",
     },
   });
-});
+}

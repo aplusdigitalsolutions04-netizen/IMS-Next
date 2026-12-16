@@ -1,11 +1,17 @@
 "use client";
 import React, { useEffect, useState } from "react";
-import { Truck, Plus, Loader2, Trash2, ToggleLeft, ToggleRight, Pencil, X, Check } from "lucide-react";
+import { Truck, Plus, Loader2, Trash2, ToggleLeft, ToggleRight, Pencil, X, Check, Link2 } from "lucide-react";
 import Swal from "sweetalert2";
 import { deliveryPartnersService } from "@/lib/services/deliveryPartnersService";
+import ListSearchBox, { matchesSearch } from "../common/ListSearchBox";
+import Pagination from "../common/Pagination";
+import { usePaged } from "@/lib/client/usePaged";
+import { useCanDelete } from "@/lib/client/useCanDelete";
 
 export default function DeliveryPartnerMaster() {
+  const canDelete = useCanDelete("deliveryPartnerMaster");
   const [partners, setPartners] = useState([]);
+  const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [newName, setNewName] = useState("");
   const [adding, setAdding] = useState(false);
@@ -73,6 +79,37 @@ export default function DeliveryPartnerMaster() {
     }
   };
 
+  // The link the client tracking mail uses: {TRACKING_ID} is replaced by the order's tracking number.
+  const editTrackingLink = async (partner) => {
+    const res = await Swal.fire({
+      title: `Tracking link - ${partner.name}`,
+      html: '<div style="font-size:12px;color:#64748b;text-align:left">Open the tracking page of this courier for any shipment and copy its address. Put <b>{TRACKING_ID}</b> where the tracking number is.<br/>Example: https://www.example.com/track?id={TRACKING_ID}<br/>Leave empty to send the tracking ID without a link.</div>',
+      input: "text",
+      inputValue: partner.trackingLink || "",
+      inputPlaceholder: "https://.../{TRACKING_ID}",
+      showCancelButton: true,
+      confirmButtonText: "Save",
+      width: 640,
+      inputValidator: (v) => {
+        const t = String(v || "").trim();
+        if (!t) return undefined;
+        if (!/^https?:\/\//i.test(t)) return "The link must start with http:// or https://";
+        if (!/\{\{?\s*TRACKING_ID\s*\}?\}/i.test(t)) return "Put {TRACKING_ID} where the tracking number goes";
+        return undefined;
+      },
+    });
+    if (!res.isConfirmed) return;
+    setBusyId(partner.guid);
+    try {
+      await deliveryPartnersService.setTrackingLink(partner.guid, res.value || "");
+      await load();
+    } catch (err) {
+      Swal.fire("Error", err?.response?.data?.message || err.message || "Failed to save the tracking link", "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleDelete = async (partner) => {
     const confirm = await Swal.fire({
       title: `Delete "${partner.name}"?`,
@@ -93,6 +130,8 @@ export default function DeliveryPartnerMaster() {
       setBusyId(null);
     }
   };
+
+  const pg = usePaged(partners.filter((p) => matchesSearch(search, p.name, p.trackingLink)), { resetKey: search });
 
   return (
     <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-6">
@@ -134,8 +173,13 @@ export default function DeliveryPartnerMaster() {
         <div className="text-center py-10 text-slate-400 text-sm">No delivery partners added yet.</div>
       ) : (
         <div className="space-y-2">
-          {partners.map((p) => (
+          <ListSearchBox value={search} onChange={setSearch} placeholder="Search delivery partners..." />
+          {!partners.some((p) => matchesSearch(search, p.name, p.trackingLink)) && (
+            <div className="text-center py-10 text-slate-400 text-sm">No delivery partners match your search.</div>
+          )}
+          {pg.rows.map((p, i) => (
             <div key={p.guid} className={`relative flex items-center gap-3 px-4 py-3 rounded-xl border ${p.isActive ? "border-slate-200 bg-white" : "border-slate-100 bg-slate-50 opacity-60"}`}>
+              <span className="w-7 shrink-0 text-right text-xs font-bold text-slate-400 tabular-nums" aria-label="Row number">{pg.offset + i + 1}</span>
               {editingId === p.guid ? (
                 <div className="flex-1 flex items-center gap-2">
                   <input
@@ -149,12 +193,22 @@ export default function DeliveryPartnerMaster() {
                   <button onClick={() => setEditingId(null)} className="text-slate-400 hover:text-slate-600 p-1"><X size={16} /></button>
                 </div>
               ) : (
-                <span className="flex-1 text-sm font-bold text-slate-700">{p.name}</span>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-bold text-slate-700">{p.name}</div>
+                  <div className={`text-[11px] truncate ${p.trackingLink ? "text-indigo-600 font-mono" : "text-amber-600"}`} title={p.trackingLink || ""}>
+                    {p.trackingLink || "No tracking link - the client mail will carry the tracking ID only"}
+                  </div>
+                </div>
               )}
 
               {!p.isActive && <span className="text-[10px] font-bold text-slate-400 uppercase bg-slate-100 px-2 py-0.5 rounded-full">Inactive</span>}
 
               <div className="flex items-center gap-1 shrink-0">
+                {editingId !== p.guid && (
+                  <button onClick={() => editTrackingLink(p)} disabled={busyId === p.guid} className="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors" title="Tracking link">
+                    <Link2 size={14} />
+                  </button>
+                )}
                 {editingId !== p.guid && (
                   <button onClick={() => startEdit(p)} disabled={busyId === p.guid} className="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors" title="Rename">
                     <Pencil size={14} />
@@ -168,12 +222,15 @@ export default function DeliveryPartnerMaster() {
                 >
                   {p.isActive ? <ToggleRight size={18} /> : <ToggleLeft size={18} />}
                 </button>
+                {canDelete && (
                 <button onClick={() => handleDelete(p)} disabled={busyId === p.guid} className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors" title="Delete">
                   <Trash2 size={14} />
                 </button>
+                )}
               </div>
             </div>
           ))}
+          <div className="mt-3 rounded-xl border border-slate-200 overflow-hidden"><Pagination currentPage={pg.page} pageSize={pg.pageSize} totalRecords={pg.total} onPageChange={pg.setPage} onPageSizeChange={pg.setPageSize} /></div>
         </div>
       )}
     </div>

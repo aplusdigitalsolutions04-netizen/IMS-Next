@@ -1,4 +1,5 @@
 "use client";
+import { tagChipStyle, tagRowBackground } from "@/lib/client/tagStyle";
 import React, { useState, useEffect } from "react";
 import Swal from "sweetalert2";
 import axios from "axios";
@@ -775,6 +776,7 @@ const StockOut = () => {
             <table className="w-full text-left">
               <thead className="bg-slate-50/50 text-slate-500 text-[11px] uppercase tracking-wider font-bold">
                 <tr>
+                  <th className="py-3 px-6 w-12">#</th>
                   <th className="py-3 px-6">Item Details</th>
                   <th className="py-3 px-6 text-center">Qty</th>
                   <th className="py-3 px-6 text-center">Price</th>
@@ -783,8 +785,9 @@ const StockOut = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {cartItems.map((c) => (
+                {cartItems.map((c, rowIdx) => (
                   <tr key={c.id} className="hover:bg-slate-50/50 transition-colors">
+                    <td className="py-3 px-6 text-xs font-bold text-slate-400 tabular-nums">{rowIdx + 1}</td>
                     <td className="py-3 px-6">
                       <div className="text-sm font-black text-slate-800">
                         {c.variantName === 'SYSTEM_COMBOS' ? 'Combo Item' : c.variantName}
@@ -918,6 +921,7 @@ const StockOut = () => {
             <thead className="bg-slate-100 text-slate-600 text-[11px] uppercase tracking-wider font-bold">
               <tr>
 
+                <th className="py-3 px-6 w-12">#</th>
                 <th className="py-3 px-6">Date / Time</th>
                 <th className="py-3 px-6">Ref / Bill</th>
                 <th className="py-3 px-6">Issued To</th>
@@ -934,9 +938,10 @@ const StockOut = () => {
                 return (
                   <tr
                     key={h.stockOutId || index}
-                    style={{ "--row-opacity": intensity ? parseInt(intensity) / 100 : undefined }}
+                    style={{ "--row-opacity": intensity ? parseInt(intensity) / 100 : undefined, backgroundColor: tagRowBackground(h.tags) }}
                     className={`border-b border-slate-100 hover:bg-slate-50 transition-colors ${colorClass || (h.rowColor && !h.rowColor.includes('|') ? h.rowColor : '')}`}
                   >
+                    <td className="py-3 px-6 text-xs font-bold text-slate-400 tabular-nums">{(currentPage - 1) * pageSize + index + 1}</td>
 
                     <td className="py-4 px-6 text-sm font-medium text-slate-600">
                       {new Date(h.createdAt || h.issueDate).toLocaleString()}
@@ -956,7 +961,7 @@ const StockOut = () => {
                                   {tags.map((t, idx) => (
                                     <span
                                       key={idx}
-                                      style={{ backgroundColor: t.tagColor + '15', color: t.tagColor, borderColor: t.tagColor + '30' }}
+                                      style={tagChipStyle(t)}
                                       className="px-1.5 py-0.5 rounded-[4px] text-[9px] font-extrabold uppercase border"
                                     >
                                       {t.tagName}
@@ -1028,7 +1033,7 @@ const StockOut = () => {
               })}
               {historyItems.length === 0 && (
                 <tr>
-                  <td colSpan="9" className="py-8 text-center text-slate-500 font-medium">
+                  <td colSpan="10" className="py-8 text-center text-slate-500 font-medium">
                     No recent stock out records found.
                   </td>
                 </tr>

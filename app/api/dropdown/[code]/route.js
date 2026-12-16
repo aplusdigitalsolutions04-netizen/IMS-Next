@@ -3,6 +3,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireAuth } from "@/lib/auth";
 import { withErrorHandling } from "@/lib/apiResponse";
 import { ensureCarePackDropdownSeeded } from "@/lib/carePackMigration";
+import { ensureSeededDropdown } from "@/lib/dropdownSeed";
 
 export const GET = withErrorHandling(async (request, { params }) => {
   const user = await authenticateRequest(request);
@@ -17,6 +18,7 @@ export const GET = withErrorHandling(async (request, { params }) => {
   if (code === "CARE_PACK") {
     await ensureCarePackDropdownSeeded();
   }
+  await ensureSeededDropdown(code); // the app's own masters (for example the contract cancel reasons)
 
   const query = `
     SELECT o.option_label AS label, o.option_value AS value

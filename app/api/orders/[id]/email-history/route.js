@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireCompany, authorizeOrdersRequest } from "@/lib/auth";
 import { withErrorHandling } from "@/lib/apiResponse";
-import { ensureSentLogColumn } from "@/lib/mailer";
+import { ensureSentLogColumn, ensureMessageAddressColumns } from "@/lib/mailer";
 
 // Combined sent + reply history for one order — `id` here is orders.guid
 // (matching EmailComposeTab's own `orderGuid` prop), not order_items.guid
@@ -19,9 +19,10 @@ export const GET = withErrorHandling(async (request, { params }) => {
   // orderGuid on email_sent_log is only created lazily when the first email is
   // SENT — reading history before that (nothing sent yet) hit "Unknown column".
   await ensureSentLogColumn();
+  await ensureMessageAddressColumns();
 
   const [sent] = await mysqlPool.query(
-    `SELECT guid, toAddress, subject, body, purpose, sentAt, repliedAt, remindersSent
+    `SELECT guid, toAddress, ccAddress, subject, body, bodyHtml, purpose, sentAt, repliedAt, remindersSent, emailAccountGuid, messageId
      FROM email_sent_log WHERE orderGuid = ? AND companyGuid = ? ORDER BY sentAt DESC`,
     [orderGuid, user.companyId]
   );
@@ -29,7 +30,7 @@ export const GET = withErrorHandling(async (request, { params }) => {
   let replies = [];
   if (sent.length > 0) {
     [replies] = await mysqlPool.query(
-      `SELECT guid, repliedToSentLogGuid, fromAddress, fromName, subject, bodyText, bodyHtml, receivedAt
+      `SELECT guid, repliedToSentLogGuid, fromAddress, fromName, subject, bodyText, bodyHtml, receivedAt, messageId, toAddresses, ccAddresses, referencesHeader
        FROM email_messages WHERE repliedToSentLogGuid IN (?) ORDER BY receivedAt ASC`,
       [sent.map((s) => s.guid)]
     );

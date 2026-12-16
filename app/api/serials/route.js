@@ -6,6 +6,7 @@ import { authorizeSerials as authorize } from "@/lib/serialsAuth";
 import { logUserActivity } from "@/lib/helpers";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { broadcastRealtimeEvent } from "@/lib/realtimeEvents";
+import { HOLDING_SQL, ensureSerialCreatorColumn, stampSerialCreator } from "@/lib/serialRules";
 
 export const GET = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
@@ -58,14 +59,16 @@ export const POST = withErrorHandling(async (request) => {
   const { modelId, value, status, landingPrice, landingPriceReason } = body;
   const godownGuid = body.godownGuid || body.warehouseGuid || null;
 
-  const [check] = await mysqlPool.query("SELECT guid FROM inventorystockinserial WHERE serialNumber=? AND isDeleted=0 AND companyGuid = ?", [value, user.companyId]);
+  const [check] = await mysqlPool.query(`SELECT guid FROM inventorystockinserial WHERE serialNumber=? AND isDeleted=0 AND companyGuid = ? AND ${HOLDING_SQL}`, [value, user.companyId]);
   if (check.length > 0) throw new ApiError(400, "Serial exists!");
 
+  await ensureSerialCreatorColumn();
   const newGuid = randomUUID();
   await mysqlPool.query(
     "INSERT INTO inventorystockinserial (serialId,guid,companyGuid,itemVariantId,godownGuid,serialNumber,serialStatus,landingPrice,landingPriceReason,isUsed,isDeleted,createdAt) VALUES (?,?,?,?,?,?,?,?,?,0,0,NOW())",
     [newGuid, newGuid, user.companyId, modelId, godownGuid, value, status || "Available", landingPrice || 0, landingPriceReason || null]
   );
+  await stampSerialCreator(null, [newGuid], user);
   const [[variant]] = await mysqlPool.query("SELECT variantName FROM inventoryitemvariant WHERE itemVariantId=?", [modelId]);
   await logUserActivity(mysqlPool, user, "Add Serial", [{ field: "serialNumber", newValue: value }, { field: "model", newValue: variant?.variantName || modelId }], request.headers.get("x-forwarded-for") || null);
   broadcastRealtimeEvent(user.companyId, "serials");

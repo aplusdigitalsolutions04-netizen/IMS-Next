@@ -1,9 +1,10 @@
 "use client";
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
-import { FileText, Loader2, Sparkles, Save, Plus, Trash2, UploadCloud, Hash, CheckCircle2 } from "lucide-react";
+import { FileText, Loader2, Sparkles, Save, Plus, Trash2, UploadCloud, Hash, CheckCircle2, AlertTriangle } from "lucide-react";
 import Swal from "sweetalert2";
 import { contractsService } from "@/lib/services/contractsService";
+import { offerGroupForContract } from "@/components/contractGroups/offerGroup";
 import { companyService } from "@/lib/services/companyService";
 import { useCompany } from "@/lib/client/CompanyContext";
 import { getStoredUser } from "@/lib/client/auth";
@@ -24,6 +25,7 @@ const SECTIONS = [
     fields: [
       { key: "buyerContact", label: "Buyer Contact Number" },
       { key: "buyerEmail", label: "Buyer Email ID" },
+      { key: "paymentAuthorityEmail", label: "Payment Authority Email ID" },
       { key: "buyerGstin", label: "Buyer GSTIN" },
       { key: "buyerAddress", label: "Buyer Address" },
       { key: "ministry", label: "Ministry" },
@@ -123,6 +125,8 @@ export default function ContractUpload({ initialData, onSaved, onCancel } = {}) 
   const [extracting, setExtracting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState(() => (initialData ? { ...EMPTY_FORM, ...initialData.form } : EMPTY_FORM));
+  // The "Total Order Value" printed on the contract, to compare with what the product lines add up to.
+  const [printedTotal, setPrintedTotal] = useState(null);
   const [products, setProducts] = useState(() =>
     initialData ? (Array.isArray(initialData.products) ? initialData.products.map((p) => ({ ...EMPTY_PRODUCT, ...p })) : []) : []
   );
@@ -365,7 +369,8 @@ export default function ContractUpload({ initialData, onSaved, onCancel } = {}) 
     setExtracting(true);
     try {
       const { extracted: extractedData, pdfFilename: savedFilename, companyMatch, tokenUsage: usage } = await contractsService.parseContractFile(file);
-      const { products: extractedProducts, contractNumber: extractedContractNumber, ...rest } = extractedData || {};
+      const { products: extractedProducts, contractNumber: extractedContractNumber, totalOrderValue: extractedTotal, ...rest } = extractedData || {};
+      setPrintedTotal(Number(extractedTotal) > 0 ? Number(extractedTotal) : null);
       setForm({ ...EMPTY_FORM, ...rest, contractNumber: contractNumber.trim() });
       setProducts(Array.isArray(extractedProducts) ? extractedProducts.map((p) => ({ ...EMPTY_PRODUCT, ...p })) : []);
       setPdfFilename(savedFilename);
@@ -377,7 +382,7 @@ export default function ContractUpload({ initialData, onSaved, onCancel } = {}) 
         setForm(EMPTY_FORM);
         setProducts([]);
         setPdfFilename(null);
-        setExtractedFlag(false);
+        setExtractedFlag(false); setPrintedTotal(null);
         setTokenUsage(null);
         return;
       }
@@ -411,7 +416,7 @@ export default function ContractUpload({ initialData, onSaved, onCancel } = {}) 
             setForm(EMPTY_FORM);
             setProducts([]);
             setPdfFilename(null);
-            setExtractedFlag(false);
+            setExtractedFlag(false); setPrintedTotal(null);
             setPdfContractNumber(null);
             setContractNumber("");
             setNumberExists(false);
@@ -442,13 +447,14 @@ export default function ContractUpload({ initialData, onSaved, onCancel } = {}) 
   };
 
   const handleProductChange = (idx, key, value) => {
-    setProducts((prev) => prev.map((p, i) => (i === idx ? { ...p, [key]: value } : p)));
+    setProducts((prev) => prev.map((p, i) => (i === idx ? (key === "hsnCode" ? { ...p, hsnCode: value, hsnSource: undefined, hsnNote: undefined } : { ...p, [key]: value }) : p)));
   };
 
   const addProductRow = () => setProducts((prev) => [...prev, { ...EMPTY_PRODUCT }]);
   const removeProductRow = (idx) => setProducts((prev) => prev.filter((_, i) => i !== idx));
 
   const totalOrderValue = products.reduce((sum, p) => sum + toNum(p.totalValue), 0);
+  const totalMismatch = products.length > 0 && printedTotal != null && Math.abs(totalOrderValue - printedTotal) >= 1;
 
   // Waits for the user to either finish the AddProductWizard (resolves with
   // the new itemVariantId) or dismiss it without linking (resolves null).
@@ -563,14 +569,19 @@ export default function ContractUpload({ initialData, onSaved, onCancel } = {}) 
     }
     setSaving(true);
     try {
-      const saveRes = await contractsService.saveContract({ ...form, products: JSON.stringify(products), pdfFilename, tokenUsage });
+      const saveRes = await contractsService.saveContract({ ...form, products: JSON.stringify(products.map(({ hsnSource, hsnNote, ...p }) => p)), pdfFilename, tokenUsage });
 
-      const linkedProducts = await runInventoryValidation(products);
+      // With the approval workflow on, the contract goes straight into it: no "add product / create draft" questions now.
+      // Products are checked against Item Master when the draft order is made, after the client has confirmed.
+      const linkedProducts = saveRes?.workflowStarted ? products : await runInventoryValidation(products);
       if (saveRes?.guid && linkedProducts.some((p, i) => p.itemVariantId && p.itemVariantId !== products[i]?.itemVariantId)) {
         await contractsService.updateContract(saveRes.guid, { products: JSON.stringify(linkedProducts) });
       }
 
-      Swal.fire("Saved", "Contract saved successfully.", "success");
+      // If this contract fits a Contract Group (by GSTIN, address or another combination), show it, or ask which
+      // group when it fits more than one.
+      const joinedGroup = await offerGroupForContract(saveRes?.guid);
+      Swal.fire("Saved", `${joinedGroup ? `Contract saved and added to group "${joinedGroup}".` : "Contract saved successfully."}${saveRes?.workflowStarted ? " It is now in the Contract Workflow." : ""}`, "success");
       if (onSaved) {
         onSaved(saveRes?.guid);
       } else {
@@ -578,7 +589,7 @@ export default function ContractUpload({ initialData, onSaved, onCancel } = {}) 
         setProducts([]);
         setFile(null);
         setPdfFilename(null);
-        setExtractedFlag(false);
+        setExtractedFlag(false); setPrintedTotal(null);
         setContractNumber("");
         setNumberExists(false);
         router.push("/contracts");
@@ -765,6 +776,11 @@ export default function ContractUpload({ initialData, onSaved, onCancel } = {}) 
                                           : "border-slate-200 focus:ring-indigo-100"
                                       }`}
                                     />
+                                    {key === "hsnCode" && p.hsnSource && (
+                                      <span title={p.hsnNote || ""} className={`mt-0.5 inline-block rounded-full px-1.5 py-0.5 text-[9px] font-bold ${p.hsnSource === "check" ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-700"}`}>
+                                        {p.hsnSource === "learned" ? "Auto (learned)" : p.hsnSource === "item" ? "From Item Master" : "Check this"}
+                                      </span>
+                                    )}
                                   </td>
                                 ))}
                                 {["quantity", "unitPrice", "totalValue"].map((key) => (
@@ -788,6 +804,14 @@ export default function ContractUpload({ initialData, onSaved, onCancel } = {}) 
                         </tbody>
                         {products.length > 0 && (
                           <tfoot>
+                            {totalMismatch && (
+                              <tr className="bg-amber-50 border-t-2 border-amber-200">
+                                <td colSpan={9} className="p-3 text-xs font-semibold text-amber-800">
+                                  <AlertTriangle size={14} className="inline -mt-0.5 mr-1.5" />
+                                  The products add up to ₹{totalOrderValue.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, but the contract&apos;s Total Order Value is ₹{printedTotal.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}. Check each product&apos;s unit price and total (use the Offer Price, not the MRP).
+                                </td>
+                              </tr>
+                            )}
                             <tr className="bg-emerald-50 border-t-2 border-emerald-100">
                               <td colSpan={7} className="p-3 text-right font-black text-slate-600 uppercase text-xs tracking-wide">Total Order Value</td>
                               <td className="p-3 font-black text-emerald-700">

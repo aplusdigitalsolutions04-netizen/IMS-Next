@@ -9,7 +9,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 
 // Excel Export / Template download / Import for Contract Groups (the list page and one group's page).
 //   exportPath / templatePath / importPath are API paths under /api, e.g. "/contract-groups/export".
-export default function ExcelTools({ exportPath, templatePath, importPath, onImported, exportQuery = "", compact = false }) {
+export default function ExcelTools({ exportPath, templatePath, importPath, onImported, exportQuery = "", compact = false, canExport = true, canImport = true }) {
   const fileRef = useRef(null);
   const [busy, setBusy] = useState("");
 
@@ -42,12 +42,14 @@ export default function ExcelTools({ exportPath, templatePath, importPath, onImp
     const ok = [
       r.created?.length ? `<div>✅ Groups created: <b>${r.created.length}</b> — ${esc(r.created.map((g) => `${g.group} (${g.contracts})`).join(", "))}</div>` : "",
       r.extended?.length ? `<div>➕ Existing groups extended: <b>${r.extended.length}</b> — ${esc(r.extended.map((g) => `${g.group} (+${g.contracts})`).join(", "))}</div>` : "",
-      r.updated ? `<div>✅ Rows updated: <b>${r.updated.length}</b></div>` : "",
+      r.added?.length ? `<div>➕ New lines added: <b>${r.added.length}</b></div>` : "",
+      r.updated?.length ? `<div>✅ Rows updated: <b>${r.updated.length}</b></div>` : "",
+      r.landingFilled ? `<div>💰 Landing price found from Item Master for <b>${r.landingFilled}</b> line${r.landingFilled === 1 ? "" : "s"} (prices typed in the file were not changed)</div>` : "",
     ].join("");
     const failed = (r.failed || []).slice(0, 12).map((f) => `<li>Row ${esc(f.row)}${f.item ? ` — ${esc(f.item)}` : ""}: <span style="color:#be123c">${esc(f.reason)}</span></li>`).join("");
     const more = (r.failed || []).length > 12 ? `<div style="margin-top:4px;color:#64748b">…and ${(r.failed || []).length - 12} more</div>` : "";
     Swal.fire({
-      icon: (r.failed || []).length && !(r.created?.length || r.extended?.length || r.updated?.length) ? "warning" : "success",
+      icon: (r.failed || []).length && !(r.created?.length || r.extended?.length || r.updated?.length || r.added?.length) ? "warning" : "success",
       title: "Import finished",
       width: 640,
       html: `<div style="text-align:left;font-size:13px;line-height:1.6">${ok || "<div>Nothing was changed.</div>"}${
@@ -79,15 +81,15 @@ export default function ExcelTools({ exportPath, templatePath, importPath, onImp
 
   return (
     <div className="flex items-center gap-2 flex-wrap">
-      <button onClick={() => download(`${exportPath}${exportQuery}`, "export")} disabled={!!busy} className={`${btn} bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100`} title="Download this data as an Excel file">
+      {canExport && <button onClick={() => download(`${exportPath}${exportQuery}`, "export")} disabled={!!busy} className={`${btn} bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100`} title="Download this data as an Excel file">
         {icon("export", FileDown)} {compact ? "Export" : "Export Excel"}
-      </button>
-      <button onClick={() => download(templatePath, "template")} disabled={!!busy} className={`${btn} bg-white text-slate-600 border-slate-200 hover:bg-slate-50`} title="Download the Excel template to fill in and import">
+      </button>}
+      {canExport && <button onClick={() => download(templatePath, "template")} disabled={!!busy} className={`${btn} bg-white text-slate-600 border-slate-200 hover:bg-slate-50`} title="Download the Excel template to fill in and import">
         {icon("template", FileSpreadsheet)} Template
-      </button>
-      <button onClick={() => fileRef.current?.click()} disabled={!!busy} className={`${btn} bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100`} title="Import an Excel file made from the template">
+      </button>}
+      {canImport && <button onClick={() => fileRef.current?.click()} disabled={!!busy} className={`${btn} bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100`} title="Import an Excel file made from the template">
         {icon("import", Upload)} Import
-      </button>
+      </button>}
       <input ref={fileRef} type="file" accept=".xlsx,.xls" className="hidden" onChange={onFile} />
     </div>
   );

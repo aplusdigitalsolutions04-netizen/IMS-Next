@@ -4,7 +4,7 @@ import Swal from "sweetalert2";
 import { ClipboardList, Plus, Loader2, Camera, Trash2, Image as ImageIcon, Clock, Settings2, X, Columns3 } from "lucide-react";
 import { dailyTasksService } from "@/lib/services/dailyTasksService";
 import { tasksService } from "@/lib/services/tasksService";
-import { toBlob } from "html-to-image";
+import { toCanvas } from "html-to-image";
 
 const pad = (n) => String(n).padStart(2, "0");
 const toYmd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -196,8 +196,10 @@ export default function DailyTasks({ currentUser }) {
       await new Promise((r) => setTimeout(r, 150)); // let layout settle at its final size
       const node = pageRef.current;
       if (!node) throw new Error("Nothing to capture");
-      const blob = await toBlob(node, {
-        pixelRatio: 2,
+      // JPEG, not PNG: a full-page PNG can be several MB, which a live host's proxy / body limit
+      // rejects (or truncates into "not a valid image"); a JPEG of the same table is a few hundred KB.
+      const canvas = await toCanvas(node, {
+        pixelRatio: 1.5,
         backgroundColor: "#ffffff",
         cacheBust: true,
         // leave out unsaved draft rows and every other user's rows/group header
@@ -208,9 +210,13 @@ export default function DailyTasks({ currentUser }) {
           return true;
         },
       });
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
       if (!blob) throw new Error("Could not capture the table");
-      const updated = await dailyTasksService.uploadScreenshot(row.guid, blob);
-      setItems((prev) => prev.map((r) => (r.guid === row.guid ? { ...r, ...updated } : r)));
+      // the picture shows all of this user's tasks on the page (old carried-over ones and new ones), so all of them get it
+      const shown = items.filter((r) => r.userGuid === row.userGuid).map((r) => r.guid);
+      const { appliedTo = [row.guid], ...stamp } = (await dailyTasksService.uploadScreenshot(row.guid, blob, shown)) || {};
+      const hit = new Set([row.guid, ...appliedTo]);
+      setItems((prev) => prev.map((r) => (hit.has(r.guid) ? { ...r, ...stamp } : r)));
     } catch (e) {
       Swal.fire("Error", e.response?.data?.message || e.message || "Screenshot failed", "error");
     } finally {
@@ -285,14 +291,21 @@ export default function DailyTasks({ currentUser }) {
     const canEdit = canEditRow(row);
     const editable = canEdit && !snapshot; // a screenshot is rendered read-only (plain text, no input boxes)
     const edited = row.updatedAt && row.createdAt && new Date(row.updatedAt) - new Date(row.createdAt) > 60000;
+    const carried = row.carried && !terminal.has(row.status);
+    const pendingDays = carried ? Math.max(1, Math.round((new Date(todayYmd() + "T00:00:00") - new Date(row.taskDate + "T00:00:00")) / 86400000)) : 0;
     return (
-      <tr key={row.guid} data-user-guid={row.userGuid} className="border-b border-slate-100 align-top">
+      <tr key={row.guid} data-user-guid={row.userGuid} className={`border-b border-slate-100 align-top ${carried ? "bg-amber-50/40" : ""}`}>
         <td className="py-2.5 px-3 text-xs font-black text-slate-400">{counter}</td>
         {viewAll && <td className="py-2.5 px-3 text-xs font-bold text-slate-700 whitespace-nowrap">{row.userName || "—"}</td>}
         <td className="py-2.5 px-3">
           {editable ? (
             <input type="date" value={row.taskDate} onChange={(e) => e.target.value && patchRow(row, { taskDate: e.target.value })} className="text-xs font-semibold border border-transparent hover:border-slate-200 focus:border-indigo-300 rounded-lg px-1.5 py-1 outline-none bg-transparent" />
           ) : <span className="text-xs font-semibold text-slate-600 whitespace-nowrap">{fmtDay(row.taskDate)}</span>}
+          {carried && (
+            <span title={`Started ${fmtDay(row.taskDate)} and not done yet`} className="mt-0.5 flex items-center gap-1 px-1.5 text-[10px] font-bold text-amber-600 whitespace-nowrap">
+              <Clock size={10} /> {pendingDays} day{pendingDays === 1 ? "" : "s"} pending
+            </span>
+          )}
         </td>
         <td className="py-2.5 px-3 min-w-[260px]">
           {editable ? (

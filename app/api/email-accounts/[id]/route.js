@@ -10,13 +10,32 @@ async function validatePurpose(purpose) {
   if (!row) throw new ApiError(400, `"${purpose}" is not a valid, active purpose — add it under Email Accounts > Manage Purposes first.`);
 }
 
-// Not just hidden from the list — someone who isn't Admin and didn't add
-// this account can't reach it directly via the API either.
-async function assertOwnerOrAdmin(user, id) {
-  if (isSuperUser(normalizeRole(user.role))) return;
-  const [[row]] = await mysqlPool.query("SELECT createdBy FROM email_accounts WHERE guid = ?", [id]);
+function parseSharedWith(raw) {
+  try {
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+// Not just hidden from the list — someone who has no access to this account can't reach it directly via the API either.
+//   Edit:   Admin, the person who added it, and the people it is shared with.
+//   Delete: Admin and the person who added it (deleting cannot be undone, so sharing does not include it).
+//   Share:  Admin and the person who added it (a person it was shared with cannot pass it on).
+// Returns { isAdmin, isOwner } so the caller knows which of these applies.
+async function assertAccess(user, id, { allowShared }) {
+  const isAdmin = isSuperUser(normalizeRole(user.role));
+  const [[row]] = await mysqlPool.query("SELECT createdBy, sharedWith FROM email_accounts WHERE guid = ?", [id]);
   if (!row) throw new ApiError(404, "Email account not found");
-  if (row.createdBy !== user.id) throw new ApiError(403, "Only the person who added this account (or Admin) can manage it.");
+  const isOwner = !!row.createdBy && row.createdBy === user.id;
+  const isShared = parseSharedWith(row.sharedWith).includes(String(user.id));
+  if (!isAdmin && !isOwner && !(allowShared && isShared)) {
+    throw new ApiError(403, allowShared
+      ? "Only Admin, the person who added this account, or someone it is shared with can edit it."
+      : "Only the person who added this account (or Admin) can delete it.");
+  }
+  return { isAdmin, isOwner };
 }
 
 export const PUT = withErrorHandling(async (request, { params }) => {
@@ -25,7 +44,7 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   await ensureEmailAccountsSignatureColumn();
   await ensureEmailAccountsSharedColumn();
   const { id } = await params;
-  await assertOwnerOrAdmin(user, id);
+  const { isAdmin, isOwner } = await assertAccess(user, id, { allowShared: true });
 
   const body = await parseJsonBody(request);
   const {
@@ -40,14 +59,11 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   if (!fromEmail?.trim()) throw new ApiError(400, "From email is required");
   if (imapEnabled && !imapHost?.trim()) throw new ApiError(400, "IMAP host is required to enable inbox reading");
 
-  // Only Admin can change who this is shared with — an owner submitting
-  // this form (they can reach it too, per assertOwnerOrAdmin above)
-  // doesn't get to unilaterally grant others access, so their submitted
-  // value is silently ignored and whatever Admin last set stays as-is.
-  const isAdmin = isSuperUser(normalizeRole(user.role));
+  // Who it is shared with can be changed by Admin and the person who added the account. Someone it was shared with can
+  // edit the account but not pass it on, so their submitted value is ignored and the current list stays as it is.
   let sharedWithClause = "";
   const sharedWithParams = [];
-  if (isAdmin && Array.isArray(sharedWith)) {
+  if ((isAdmin || isOwner) && Array.isArray(sharedWith)) {
     sharedWithClause = ", sharedWith = ?";
     sharedWithParams.push(JSON.stringify(sharedWith.map(String)));
   }
@@ -84,7 +100,7 @@ export const DELETE = withErrorHandling(async (request, { params }) => {
   const user = await authenticateRequest(request);
   authorizeMasterDelete(user, "emailAccounts", "You do not have permission to delete email accounts.");
   const { id } = await params;
-  await assertOwnerOrAdmin(user, id);
+  await assertAccess(user, id, { allowShared: false });
 
   const [result] = await mysqlPool.query("DELETE FROM email_accounts WHERE guid = ?", [id]);
   if (result.affectedRows === 0) throw new ApiError(404, "Email account not found");

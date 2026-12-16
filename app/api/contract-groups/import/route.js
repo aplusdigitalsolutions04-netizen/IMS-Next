@@ -3,7 +3,7 @@ import { randomUUID } from "crypto";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, ApiError } from "@/lib/auth";
 import { withErrorHandling } from "@/lib/apiResponse";
-import { authorizeGroups, loadCompanyNames, buildContractRows, insertRows, CONTRACT_COLS } from "@/lib/contractGroupsHelpers";
+import { authorizeGroups, loadCompanyNames, buildContractRows, buildManualRow, insertRows, CONTRACT_COLS, requireGroupFlag } from "@/lib/contractGroupsHelpers";
 import { readSheetRows, cellOf, GROUP_COLUMNS } from "@/lib/contractGroupsExcel";
 
 // Creates groups from an Excel file of "Group Name | Contract Number" lines, inside the company the
@@ -11,6 +11,7 @@ import { readSheetRows, cellOf, GROUP_COLUMNS } from "@/lib/contractGroupsExcel"
 export const POST = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   await authorizeGroups(user);
+  requireGroupFlag(user, "allow_group_create", "import groups");
 
   const formData = await request.formData();
   const file = formData.get("file");
@@ -51,13 +52,26 @@ export const POST = withErrorHandling(async (request) => {
   const existingByName = new Map(existingGroups.map((g) => [g.name.trim().toLowerCase(), g]));
   const names = await loadCompanyNames();
 
-  const results = { created: [], extended: [], failed: [], totalLines: data.length };
+  // Contract numbers that are NOT on the portal are not rejected: they go into the group as lines "Not on portal" (the number only), to be
+  // filled in by hand, and are looked up again when the row is refreshed. The same number is not added twice to one group.
+  const [manualTaken] = await mysqlPool.query(
+    "SELECT r.groupGuid, LOWER(TRIM(r.contractNumber)) AS num FROM contract_group_rows r JOIN contract_groups g ON g.guid = r.groupGuid WHERE r.sourceType = 'manual' AND g.isDeleted = 0 AND g.companyGuid = ?", [user.companyId]);
+  const manualIn = new Set(manualTaken.map((m) => `${m.groupGuid}|${m.num}`));
+  const results = { created: [], extended: [], notOnPortal: 0, failed: [], totalLines: data.length };
   for (const [name, lines] of wanted) {
     const usable = [];
+    const manual = [];
     const seen = new Set();
+    const existingForName = existingByName.get(name.toLowerCase());
     for (const { number, rowNum } of lines) {
       const c = byNumber.get(number.toLowerCase());
-      if (!c) { results.failed.push({ row: rowNum, item: number, reason: "Contract not found in this company" }); continue; }
+      if (!c) {
+        const key = `${existingForName?.guid || ""}|${number.toLowerCase()}`;
+        if (seen.has(`m|${number.toLowerCase()}`) || manualIn.has(key)) { results.failed.push({ row: rowNum, item: number, reason: "Already in this group" }); continue; }
+        seen.add(`m|${number.toLowerCase()}`);
+        manual.push(buildManualRow(number, user.companyId, names));
+        continue;
+      }
       if (seen.has(c.guid)) continue;
       seen.add(c.guid);
       const t = taken.get(c.guid);
@@ -68,16 +82,17 @@ export const POST = withErrorHandling(async (request) => {
       }
       usable.push(c);
     }
-    if (!usable.length) continue;
+    if (!usable.length && !manual.length) continue;
 
     const existing = existingByName.get(name.toLowerCase());
     if (existing) {
-      await insertRows(existing.guid, await buildContractRows(usable, names));
-      await mysqlPool.query("DELETE FROM contract_group_removed WHERE groupGuid = ? AND sourceGuid IN (?)", [existing.guid, usable.map((c) => c.guid)]);
-      results.extended.push({ group: name, contracts: usable.length });
+      await insertRows(existing.guid, [...(await buildContractRows(usable, names)), ...manual]);
+      if (usable.length) await mysqlPool.query("DELETE FROM contract_group_removed WHERE groupGuid = ? AND sourceGuid IN (?)", [existing.guid, usable.map((c) => c.guid)]);
+      results.notOnPortal += manual.length;
+      results.extended.push({ group: name, contracts: usable.length + manual.length });
       continue;
     }
-    if (usable.length < 2) {
+    if (usable.length + manual.length < 2) {
       for (const c of usable) results.failed.push({ row: lines.find((l) => l.number.toLowerCase() === String(c.contractNumber).trim().toLowerCase())?.rowNum, item: c.contractNumber, reason: `Group "${name}" needs at least 2 contracts` });
       continue;
     }
@@ -86,14 +101,15 @@ export const POST = withErrorHandling(async (request) => {
       "INSERT INTO contract_groups (guid, companyGuid, name, matchFields, matchValues, createdBy) VALUES (?, ?, ?, ?, ?, ?)",
       [guid, user.companyId, name.slice(0, 255), JSON.stringify([]), JSON.stringify({}), user.username || user.id || null]
     );
-    await insertRows(guid, await buildContractRows(usable, names));
+    await insertRows(guid, [...(await buildContractRows(usable, names)), ...manual]);
     existingByName.set(name.toLowerCase(), { guid, name });
     for (const c of usable) taken.set(c.guid, { sourceGuid: c.guid, groupGuid: guid, groupName: name });
-    results.created.push({ group: name, contracts: usable.length });
+    results.notOnPortal += manual.length;
+    results.created.push({ group: name, contracts: usable.length + manual.length });
   }
 
   return NextResponse.json({
-    message: `Import completed. Groups created: ${results.created.length}, groups extended: ${results.extended.length}, lines skipped: ${results.failed.length}`,
+    message: `Import completed. Groups created: ${results.created.length}, groups extended: ${results.extended.length}${results.notOnPortal ? `, ${results.notOnPortal} contract${results.notOnPortal === 1 ? "" : "s"} added as "Not on portal" (fill them in the group)` : ""}, lines skipped: ${results.failed.length}`,
     results,
   });
 });

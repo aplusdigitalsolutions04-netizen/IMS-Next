@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireAuth, requireCompany, requireEditPermission, ApiError } from "@/lib/auth";
+import { logStock } from "@/lib/auditTrail";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 
 // Moves a variant from one Item Master entry to another, to ANY item
@@ -68,5 +69,9 @@ export const POST = withErrorHandling(async (request) => {
     [destinationItemId, itemVariantId, user.companyId]
   );
 
+  await logStock(request, user, {
+    action: "Variant moved to another item", itemVariantId, summary: `"${variant.variantName}" moved from "${variant.currentItemName}" to "${destItem.itemName}"`,
+    changes: [{ field: "item", oldValue: variant.currentItemName, newValue: destItem.itemName }],
+  });
   return NextResponse.json({ message: `"${variant.variantName}" moved from "${variant.currentItemName}" to "${destItem.itemName}".` });
 });

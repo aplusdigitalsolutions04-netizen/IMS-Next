@@ -100,6 +100,15 @@ export const GET = withErrorHandling(async (request) => {
     [...params, limit]
   );
 
+  // A task related to an order may carry the order's internal guid (older workflow tasks did): show the Order ID instead.
+  const guidLike = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const orderGuids = [...new Set(rows.filter((r) => r.relatedType === "Order" && guidLike.test(String(r.relatedId || ""))).map((r) => r.relatedId))];
+  if (orderGuids.length > 0) {
+    const [orders] = await mysqlPool.query("SELECT guid, orderid FROM orders WHERE guid IN (?)", [orderGuids]);
+    const orderIdOf = new Map(orders.map((o) => [o.guid, o.orderid]));
+    for (const r of rows) if (r.relatedType === "Order" && orderIdOf.has(r.relatedId)) r.relatedId = orderIdOf.get(r.relatedId);
+  }
+
   const withAssignees = await attachAssignees(rows);
   const withStatus = withAssignees.map((r) => withEffectiveStatus(r, terminalValues));
   // Terminal (done) tasks sink to the bottom, everything else keeps the

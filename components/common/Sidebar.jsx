@@ -1,646 +1,656 @@
 "use client";
-import React, { useState } from "react";
+import { savePrefs, onPrefsChange, getPrefs } from "@/lib/client/preferences";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
+import { Star, Search as SearchIcon, CornerDownLeft } from "lucide-react";
+import { useAppData } from "@/lib/client/AppDataContext";
 import {
-  LayoutDashboard,
-  Bell,
-  Truck,
-  RotateCcw,
-  FileText,
-  Receipt,
-  Package, Tags, Ruler, Link2, Layers,
-  Wrench,
-  Users as UsersIcon,
-  History,
-  User,
-  Briefcase,
-  ChevronDown,
-  ChevronRight,
-  ShoppingCart,
-  ArrowDownCircle,
-  ArrowUpCircle,
-  Warehouse,
-  ChevronLeft as HideIcon,
-  Settings,
-  ShieldAlert,
-  Mail,
-  Box,
-  Building2,
-  Inbox,
-  Send,
-  UploadCloud,
-  Ban,
-  ArrowRightLeft,
-  DatabaseBackup,
-  ShieldHalf,
-  Globe,
-  HardDrive,
-  Sparkles,
-  Database,
-  Tag,
-  ShieldCheck,
-  ListChecks,
-  KeyRound,
-  ClipboardList,
-  BookOpen,
+  LayoutDashboard, MessageCircle, Bell, Truck, Factory, Workflow, Settings2, RotateCcw, FileText, Receipt,
+  Package, Tags, Ruler, Link2, Layers, Wrench, Users as UsersIcon, History, User, Briefcase, ChevronDown,
+  ShoppingCart, Warehouse, ChevronRight, PanelLeftClose, Settings, Camera, ShieldAlert, Mail, MailCheck, Box,
+  Building2, Inbox, Send, UploadCloud, Ban, ArrowRightLeft, DatabaseBackup, ShieldHalf, Globe, HardDrive,
+  Activity, Plus, PackageCheck, CheckCircle2, XCircle, Sparkles, Database, Tag, ShieldCheck, ListChecks, KeyRound, ClipboardList, BookOpen, Barcode, Trash2, HardHat, BarChart3, Clock, ShoppingBag, Store, FileSignature,
 } from "lucide-react";
 import { useCompany } from "@/lib/client/CompanyContext";
+import api from "@/lib/client/apiClient";
 
-export default function Sidebar({ currentUser, isAdmin, hasPermission = () => false }) {
+/* =====================================================================================================================
+   Sidebar menu configuration.
+   One list per menu. Every entry has: id, label, icon, path, order, and either `permission` (a key for hasPermission),
+   `adminOnly`, or nothing (always shown). An entry with `children` is a group: it is shown when at least one child is visible,
+   which is exactly the old rule (the old code OR-ed the same permissions by hand). To change the sequence, change `order`
+   (or move the entry). `section` is the small label above a block of entries in the full-width menu.
+   The visibility rules below are the old ones, unchanged: nothing here widens who can see a page.
+   ===================================================================================================================== */
+export const MAIN_MENU = [
+  { id: "dashboard", order: 10, label: "Dashboard", icon: LayoutDashboard, path: "/", permission: "dashboard", tab: "dashboard" },
+
+  {
+    id: "contracts", order: 20, section: "Sales & orders", label: "Contracts", icon: FileText, tab: "contracts",
+    children: [
+      { id: "contracts-upload", label: "Upload Contract", icon: UploadCloud, path: "/contracts/upload", permission: "contracts", exact: true },
+      { id: "contracts-list", label: "Saved Contracts", icon: FileText, path: "/contracts", permission: "contracts", exact: true },
+      { id: "contractWorkflow", label: "Contract Workflow", icon: Workflow, path: "/contractWorkflow", permission: "contracts" },
+      { id: "contracts-cancelled", label: "Cancelled Contracts", icon: Ban, path: "/contracts/cancelled", permission: "contracts", exact: true },
+    ],
+  },
+  {
+    id: "orders", order: 40, label: "Order Processing", icon: ShoppingCart,
+    children: [
+      { id: "orderTracking", label: "Order Processing", icon: Package, permission: "orders" },
+      { id: "dispatch", label: "Dispatch", icon: Truck, permission: "dispatch" },
+      { id: "shippingCheck", label: "Freight Check", icon: Truck, permission: "dispatch" },
+    ],
+  },
+  { id: "billing", order: 50, label: "Billing", icon: Receipt, path: "/billing", permission: "billing" },
+  { id: "businessReports", order: 65, label: "Business Reports", icon: BarChart3, path: "/businessReports", permission: "reports" },
+  { id: "orderTimeline", order: 60, label: "Order Timeline", icon: History, path: "/orderTimeline", permission: "orderTimeline" },
+  {
+    id: "operations", order: 70, label: "Returns & Installations", icon: RotateCcw,
+    children: [
+      { id: "returns", label: "Returns", icon: RotateCcw, permission: "returns" },
+      { id: "damaged", label: "Damaged", icon: Bell, permission: "damage" },
+      { id: "installations", label: "Installations", icon: Wrench, permission: "installation" },
+    ],
+  },
+
+  {
+    id: "inventory", order: 90, section: "Stock", label: "Inventory", icon: Warehouse,
+    children: [
+      { id: "stockCheck", label: "Stock Check", icon: Package, permission: "stockCheck" },
+      { id: "currentStock", label: "Current Stock", icon: Package, permission: "stat_current_stock" },
+      { id: "stockIn", label: "Stock In", icon: Truck, permission: "stat_stock_in" },
+      { id: "fbfFbaManagement", label: "FBF / FBA Stock", icon: Package, permission: "fbfFbaManagement" },
+      { id: "godownTransfer", label: "Godown Transfer", icon: ArrowRightLeft, permission: "godownTransfer" },
+      { id: "vendorLedger", label: "Vendor Ledger", icon: Receipt, permission: "vendorLedger" },
+      { id: "lowStockAlerts", label: "Low Stock Alerts", icon: ShieldAlert, permission: "lowStockAlerts" },
+      { id: "stockAudit", label: "Stock Audit", icon: History, permission: "stockAudit" },
+    ],
+  },
+  {
+    id: "stockTransfer", order: 100, label: "C-S Transfer", icon: ArrowRightLeft,
+    children: [
+      { id: "stockTransferSent", label: "Sent by us", icon: Send, permission: "stockTransfer" },
+      { id: "stockTransferBilling", label: "C-S Billing", icon: Receipt, permission: "billing" },
+      { id: "stockTransferIncoming", label: "Coming to us", icon: Inbox, permission: "stockTransfer" },
+    ],
+  },
+  {
+    id: "ecommerce", order: 110, label: "E-commerce", icon: ShoppingBag,
+    children: [
+      { id: "ecomUploads", label: "Daily Uploads", icon: UploadCloud, permission: "ecomUploads" },
+      { id: "ecomShipments", label: "Shipments", icon: Package, permission: "ecomShipments" },
+      { id: "ecomPickList", label: "Pick List", icon: ClipboardList, permission: "ecomPickList" },
+      { id: "ecomStockOut", label: "Stock Out", icon: Receipt, permission: "ecomStockOut" },
+      { id: "ecomScan", label: "Scan", icon: Barcode, permission: "ecomScan" },
+      { id: "ecomReturns", label: "Returns", icon: RotateCcw, permission: "ecomReturns" },
+      { id: "ecomSkuMaster", label: "SKU Master", icon: Tags, permission: "ecomSkuMaster" },
+      { id: "ecomReasons", label: "Reason Master", icon: ListChecks, permission: "ecomReasons" },
+      { id: "ecomCarrierStatus", label: "Return Status Master", icon: ListChecks, permission: "ecomCarrierStatus" },
+    ],
+  },
+
+  {
+    id: "work", order: 120, section: "Workspace", label: "Work", icon: ListChecks,
+    children: [
+      { id: "dailyTasks", label: "Daily Tasks", icon: ClipboardList, permission: "dailyTasks" },
+      { id: "tasks", label: "Tasks", icon: ListChecks, permission: "tasks" },
+      { id: "credentials", label: "Credentials", icon: KeyRound, permission: "credentials" },
+    ],
+  },
+  { id: "warranty", order: 122, label: "Warranty Certs", icon: ShieldAlert, path: "/warranty", permission: "warranty" },
+  { id: "quotations", order: 124, label: "Quotations", icon: FileSignature, path: "/quotations", permission: "quotations" },
+  {
+    id: "mainEmail", order: 130, label: "Email", icon: Mail,
+    children: [
+      { id: "sentEmails", label: "Sent Emails", icon: Send, permission: "sentEmails" },
+      { id: "emailInbox", label: "Email Inbox", icon: Inbox, permission: "emailInbox" },
+      { id: "mailApprovals", label: "Mails to approve", icon: MailCheck, permission: "sentEmails" },
+    ],
+  },
+  {
+    id: "shopify", order: 112, label: "Shopify", icon: Store,
+    children: [
+      { id: "shopifyAll", label: "All Orders", icon: ListChecks, path: "/shopifyOrders/all", exact: true, permission: "shopifyOrders" },
+      { id: "shopifyOrders", label: "New Orders", icon: Inbox, path: "/shopifyOrders", exact: true, permission: "shopifyOrders" },
+      { id: "shopifyAccepted", label: "Accepted (Stock out)", icon: PackageCheck, path: "/shopifyOrders/accepted", exact: true, permission: "shopifyOrders" },
+      { id: "shopifyDispatched", label: "Dispatched", icon: Truck, path: "/shopifyOrders/dispatched", exact: true, permission: "shopifyOrders" },
+      { id: "shopifyDelivered", label: "Delivered", icon: CheckCircle2, path: "/shopifyOrders/delivered", exact: true, permission: "shopifyOrders" },
+      { id: "shopifyRejected", label: "Rejected", icon: Ban, path: "/shopifyOrders/rejected", exact: true, permission: "shopifyOrders" },
+      { id: "shopifyCancelled", label: "Cancelled", icon: XCircle, path: "/shopifyOrders/cancelled", exact: true, permission: "shopifyOrders" },
+      { id: "shopifyStores", label: "Shopify Stores", icon: Tags, path: "/shopifyStores", adminOnly: true },
+    ],
+  },
+  { id: "whatsapp", order: 140, label: "WhatsApp", icon: MessageCircle, path: "/whatsapp", adminOnly: true },
+
+  {
+    id: "masters", order: 150, section: "Set-up", label: "Masters", icon: Package,
+    children: [
+      { id: "categoryMaster", label: "Category Master", icon: Tags, permission: "stat_category" },
+      { id: "brandMaster", label: "Brand Master", icon: Tag, permission: "stat_brand" },
+      { id: "categoryBrandMapping", label: "Cate-Brand Mapping", icon: Link2, permission: "stat_mapping" },
+      { id: "unitMaster", label: "Unit Master", icon: Ruler, permission: "stat_unit" },
+      { id: "itemMaster", label: "Item Master", icon: Package, permission: "stat_item" },
+      { id: "comboMaster", label: "Combos Master", icon: Layers, permission: "stat_combo" },
+      { id: "vendorMaster", label: "Vendor Master", icon: Building2, permission: "stat_vendor" },
+      { id: "godownMaster", label: "Godown Master", icon: Warehouse, permission: "godownMaster" },
+      { id: "fbfFbaMaster", label: "FBF / FBA Master", icon: Box, permission: "fbfFbaMaster" },
+    ],
+  },
+  {
+    id: "oemGroups", order: 160, label: "OEM & Groups", icon: Factory,
+    children: [
+      { id: "oemMaster", label: "OEM Master", icon: Factory, permission: "clientMaster" },
+      { id: "installerMaster", label: "Installer Master", icon: HardHat, permission: "clientMaster" },
+      { id: "contracts-groups", label: "Contract Groups", icon: Layers, path: "/contracts/groups", permission: "contractGroups", exact: true },
+    ],
+  },
+];
+
+// The Settings button at the foot of the full menu (always shown)
+const SETTINGS_BUTTON = { id: "settings", label: "Settings", icon: Settings, path: "/profile" };
+
+export const SETTINGS_MENU = [
+  {
+    id: "myAccount", order: 10, label: "My Account", icon: User,
+    children: [
+      { id: "profile", label: "My Profile", icon: User, path: "/profile" },
+      { id: "preferences", label: "My Preferences", icon: Settings2, path: "/preferences" },
+      { id: "userGuide", label: "User Guide", icon: BookOpen, path: "/userGuide" },
+    ],
+  },
+  {
+    id: "setup", order: 30, label: "Setup", icon: Settings2,
+    children: [
+      { id: "dashboardPhoto", label: "Dashboard Settings", icon: Camera, path: "/dashboardPhoto", permission: "dash_bannerPhoto" },
+      { id: "dayFilterSettings", label: "Time Filter", icon: Clock, path: "/dayFilterSettings", adminOnly: true },
+      { id: "contractWorkflowSetup", label: "Workflow Setup", icon: Settings2, path: "/contractWorkflowSetup", permission: "contracts" },
+      { id: "stockCheckSetup", label: "Stock Check Setup", icon: Package, path: "/stockCheckSetup", adminOnly: true },
+      { id: "aiSettings", label: "AI Settings", icon: Sparkles, permission: "aiSettings" },
+    ],
+  },
+  {
+    id: "master", order: 40, label: "Master", icon: Database,
+    children: [
+      { id: "companyMaster", label: "Company Master", icon: Building2, permission: "companyMaster" },
+      { id: "platformMaster", label: "Selling Platforms", icon: Globe, permission: "platformMaster" },
+      { id: "clientMaster", label: "Client Master", icon: UsersIcon, permission: "clientMaster" },
+      { id: "carePackMaster", label: "Care Pack", icon: ShieldCheck, permission: "carePackMaster" },
+      { id: "brandWarranty", label: "Brand Warranty", icon: ShieldAlert, permission: "warranty" },
+    ],
+  },
+  {
+    id: "shipping", order: 45, label: "Shipping", icon: Truck,
+    children: [
+      { id: "deliveryPartnerMaster", label: "Delivery Partners", icon: Truck, permission: "deliveryPartnerMaster" },
+      { id: "courierSettings", label: "Courier Settings", icon: Truck, permission: "deliveryPartnerMaster" },
+      { id: "delhiveryLog", label: "Delhivery Log", icon: Activity, adminOnly: true },
+    ],
+  },
+  {
+    id: "user", order: 50, label: "User", icon: UsersIcon,
+    children: [
+      { id: "users", label: "User Management", icon: UsersIcon, permission: "users" },
+      { id: "roles", label: "Manage Roles", icon: Briefcase, permission: "roles" },
+      { id: "newUserWelcome", label: "New User Welcome", icon: UsersIcon, adminOnly: true },
+      { id: "userActivity", label: "User Activity", icon: History, permission: "userActivity" },
+      { id: "auditTrail", label: "Audit Trail", icon: ShieldCheck, permission: "auditTrail" },
+    ],
+  },
+  {
+    id: "email", order: 60, label: "Email", icon: Mail,
+    children: [
+      { id: "emailAccounts", label: "Email Accounts", icon: Mail, permission: "emailAccounts" },
+      { id: "emailTemplates", label: "Email Templates", icon: FileText, permission: "emailTemplates" },
+      { id: "dispatchMails", label: "Dispatch Mails", icon: Truck, permission: "emailTemplates" },
+    ],
+  },
+  { id: "notifications", order: 80, label: "Notifications", icon: Bell, path: "/notifications", permission: "notifications" },
+  {
+    id: "admin", order: 100, label: "Security & Logs", icon: ShieldAlert,
+    children: [
+      { id: "apiLogs", label: "API Logs", icon: ShieldAlert, permission: "apiLogs" },
+      { id: "rateLimitSettings", label: "Rate Limiting", icon: ShieldHalf, permission: "rateLimitSettings" },
+      { id: "loginOtpSettings", label: "Login OTP", icon: KeyRound, permission: "loginOtpSettings" },
+    ],
+  },
+  {
+    id: "adminData", order: 110, label: "Data & Backup", icon: DatabaseBackup,
+    children: [
+      { id: "backupRestore", label: "Backup & Restore", icon: DatabaseBackup, permission: "backupRestore" },
+      { id: "googleDrive", label: "Google Drive", icon: HardDrive, permission: "googleDrive" },
+      { id: "deletedItems", label: "Deleted Items", icon: RotateCcw, permission: "deletedItems" },
+      { id: "dataRetention", label: "Data Retention", icon: Trash2, permission: "dataRetention" },
+    ],
+  },
+];
+
+// The pages that open the Settings sidebar (same list as before)
+const SETTINGS_TABS = ["delhiveryLog", "brandWarranty", "contractWorkflowSetup", "dashboardPhoto", "dayFilterSettings", "stockCheckSetup", "companyMaster", "users", "roles", "newUserWelcome", "userActivity", "auditTrail", "profile", "preferences", "userGuide", "settings", "notifications", "warrantyEmail", "emailAccounts", "emailTemplates", "dispatchMails", "courierSettings", "apiLogs", "backupRestore", "rateLimitSettings", "aiSettings", "loginOtpSettings", "platformMaster", "deliveryPartnerMaster", "clientMaster", "carePackMaster", "googleDrive", "deletedItems", "dataRetention"];
+
+const byOrder = (a, b) => a.order - b.order;
+// Which section label each main-menu entry sits under (an entry without `section` continues the one above it), so a label stays
+// even when the entry that carries it is hidden for this user.
+const SECTION_OF = (() => {
+  const map = {};
+  let current = null;
+  [...MAIN_MENU].sort(byOrder).forEach((e) => { if (e.section) current = e.section; map[e.id] = current; });
+  return map;
+})();
+const childPath = (c) => c.path || `/${c.id}`;
+
+// forceExpanded: used inside the phone menu, where the narrow icon-only mode and its collapse button make no sense.
+export default function Sidebar({ currentUser, isAdmin, hasPermission = () => false, forceExpanded = false }) {
   const pathname = usePathname();
-  const [isSidebarVisible, setIsSidebarVisible] = useState(true);
+  // The menu is a slim icon strip. It opens over the page while the mouse is on it, and closes when the mouse leaves, so the page keeps
+  // the width. The arrow button keeps it open ("pinned"); that choice is remembered in this browser.
+  const [pinned, setPinnedState] = useState(false);
+  // The slim strip never opens the whole menu on hover any more: its icons show their pages (or just their name) in a small card beside it.
+  const [fly, setFly] = useState(null); // { id, top } of the icon whose card is showing
+  const flyTimer = useRef(null);
+  useEffect(() => { try { if (localStorage.getItem("ims_sidebar_pinned") === "1") setPinnedState(true); } catch { /* private window */ } }, []);
+  // My Preferences > "Keep the sidebar open" changes this while the app is open
+  useEffect(() => onPrefsChange((p) => { if (typeof p?.sidebarPinned === "boolean") setPinnedState(p.sidebarPinned); }), []);
+  const setPinned = (v) => { setPinnedState(v); try { localStorage.setItem("ims_sidebar_pinned", v ? "1" : "0"); } catch { /* ignore */ } savePrefs({ sidebarPinned: !!v }).catch(() => {}); };
   const { activeCompany } = useCompany();
-  // No fallback to a fixed image here on purpose — this used to fall back to
-  // "/aplus.png" (the platform operator's own logo, also its favicon), which
-  // meant every OTHER tenant company that hadn't uploaded its own logo yet
-  // saw A Plus Digital Solutions' logo in its sidebar instead of no logo at
-  // all. null renders the neutral placeholder box below instead.
+  const router = useRouter();
+  const { setGlobalSearch } = useAppData();
+  // Starred pages (My Preferences, kept per user) and the Ctrl+K command bar
+  const [favIds, setFavIds] = useState([]);
+  useEffect(() => { const f = getPrefs().favourites; if (Array.isArray(f)) setFavIds(f); }, []);
+  useEffect(() => onPrefsChange((p) => setFavIds(Array.isArray(p?.favourites) ? p.favourites : [])), []);
+  const toggleFav = (id) => {
+    const next = favIds.includes(id) ? favIds.filter((x) => x !== id) : [...favIds, id].slice(0, 12);
+    setFavIds(next);
+    savePrefs({ favourites: next }).catch(() => {});
+  };
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const [paletteIdx, setPaletteIdx] = useState(0);
+  const paletteInputRef = useRef(null);
+  useEffect(() => {
+    if (forceExpanded) return undefined; // the phone menu has no keyboard
+    const onKey = (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && String(ev.key).toLowerCase() === "k") { ev.preventDefault(); setPaletteOpen((o) => !o); setPaletteQuery(""); setPaletteIdx(0); }
+      else if (ev.key === "Escape") setPaletteOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [forceExpanded]);
+  useEffect(() => { if (paletteOpen) setTimeout(() => paletteInputRef.current?.focus(), 30); }, [paletteOpen]);
+  // Quotations is switched on per company (Company Master > Edit company > Features): the menu entry shows only inside the companies that have it.
+  // Until an Admin has switched it on anywhere, only Admins see it (the page tells them how).
+  const [quotationFirms, setQuotationFirms] = useState(undefined); // undefined = still loading, [] = no company has it yet
+  const wantsQuotations = !!hasPermission("quotations");
+  useEffect(() => {
+    if (!wantsQuotations) return undefined;
+    let live = true;
+    const load = async () => { try { const r = await api.get("/quotations/firm"); if (live) setQuotationFirms(r.data.firmGuids || []); } catch { if (live) setQuotationFirms([]); } };
+    load();
+    window.addEventListener("quotation-firm-changed", load);
+    return () => { live = false; window.removeEventListener("quotation-firm-changed", load); };
+  }, [wantsQuotations]);
+  // Shopify is switched on per company too (Company Master > Edit company > Features)
+  const [shopifyFirms, setShopifyFirms] = useState(undefined);
+  const wantsShopify = !!(hasPermission("shopifyOrders") || isAdmin);
+  useEffect(() => {
+    if (!wantsShopify) return undefined;
+    let live = true;
+    const load = async () => { try { const r = await api.get("/shopify/firm"); if (live) setShopifyFirms(r.data.firmGuids || []); } catch { if (live) setShopifyFirms([]); } };
+    load();
+    window.addEventListener("shopify-firm-changed", load);
+    return () => { live = false; window.removeEventListener("shopify-firm-changed", load); };
+  }, [wantsShopify]);
+  const shopifyOn = shopifyFirms === undefined ? false : shopifyFirms.includes(activeCompany?.guid) || (!shopifyFirms.length && !!isAdmin);
+  const quotationsOn = quotationFirms === undefined ? false : quotationFirms.length ? quotationFirms.includes(activeCompany?.guid) : !!isAdmin;
+  // No fallback to a fixed image here on purpose: a company without its own logo must not show another company's logo.
   const logoSrc = activeCompany?.logoFilename ? `/uploads/${activeCompany.logoFilename}` : null;
   const [expandedMenus, setExpandedMenus] = useState({});
 
   const activeTab = pathname.split("/")[1] || "dashboard";
 
-  // Accordion: opening a submenu closes the others, so the list never grows past one open group (less scrolling).
-  const toggleSubmenu = (menu) => {
-    setExpandedMenus((prev) => (prev[menu] ? {} : { [menu]: true }));
+  // ---- visibility (the old rules)
+  const allowed = (e) => (e.adminOnly ? !!isAdmin : e.permission ? hasPermission(e.permission) : true) && (e.id !== "quotations" || quotationsOn) && (!String(e.id).startsWith("shopify") || shopifyOn);
+  const visibleChildren = (e) => (e.children || []).filter(allowed);
+  const visible = (e) => (e.children ? visibleChildren(e).length > 0 : allowed(e));
+  const mainVisible = MAIN_MENU.filter(visible).sort(byOrder);
+  const settingsVisible = SETTINGS_MENU.filter(visible).sort(byOrder);
+  // Every page this person can open, as a flat list: for the stars and for the command bar.
+  const flatPages = (menu, area) => {
+    const out = [];
+    menu.forEach((e) => {
+      if (e.children) visibleChildren(e).forEach((c) => out.push({ id: c.id, label: c.label, icon: c.icon, path: childPath(c), group: e.label, area }));
+      else out.push({ id: e.id, label: e.label, icon: e.icon, path: e.path || `/${e.id}`, group: "", area });
+    });
+    return out;
+  };
+  const mainPages = flatPages(mainVisible, "main");
+  const allPages = [...mainPages, ...flatPages(settingsVisible, "settings")];
+  const favPages = favIds.map((id) => mainPages.find((l) => l.id === id)).filter(Boolean);
+  const pageActive = (l) => (l.path === "/" ? pathname === "/" : pathname === l.path || pathname.startsWith(`${l.path}/`));
+  const goTo = (path) => { setPaletteOpen(false); router.push(path); };
+  const pq = paletteQuery.trim().toLowerCase();
+  const paletteHits = (pq ? allPages.filter((l) => `${l.label} ${l.group}`.toLowerCase().includes(pq)) : [...favPages, ...allPages.filter((l) => !favIds.includes(l.id))]).slice(0, 9);
+  const paletteRows = [...paletteHits.map((l) => ({ key: l.id, page: l })), ...(pq.length >= 3 ? [{ key: "__search", search: paletteQuery.trim() }] : [])];
+  const runPalette = (row) => {
+    if (!row) return;
+    if (row.page) goTo(row.page.path);
+    else { setPaletteOpen(false); setGlobalSearch(row.search); }
   };
 
-  const navItems = [
-    // Contracts
-    { id: "contracts-upload", label: "Upload Contract", icon: UploadCloud, group: "contracts", path: "/contracts/upload", permission: "contracts" },
-    { id: "contracts-list", label: "Saved Contracts", icon: FileText, group: "contracts", path: "/contracts", permission: "contracts" },
-    { id: "contracts-cancelled", label: "Cancelled Contracts", icon: Ban, group: "contracts", path: "/contracts/cancelled", permission: "contracts" },
-    { id: "contracts-groups", label: "Contract Groups", icon: Layers, group: "contracts", path: "/contracts/groups", permission: "contractGroups" },
+  // ---- active state
+  const childActive = (c) => (c.exact ? pathname === childPath(c) || (c.id === "shopifyOrders" && pathname === "/shopifyOrders/create") : activeTab === c.id);
+  const entryActive = (e) => (e.children ? (e.tab ? activeTab === e.tab : false) || e.children.some(childActive) : (e.tab || e.id) === activeTab);
 
-    // Masters
-    { id: "categoryMaster", label: "Category Master", icon: Tags, group: "masters", permission: "stat_category" },
-    { id: "brandMaster", label: "Brand Master", icon: Tag, group: "masters", permission: "stat_brand" },
-    { id: "vendorMaster", label: "Vendor Master", icon: Building2, group: "masters", permission: "stat_vendor" },
-    { id: "categoryBrandMapping", label: "Cate-Brand Mapping", icon: Link2, group: "masters", permission: "stat_mapping" },
-    { id: "unitMaster", label: "Unit Master", icon: Ruler, group: "masters", permission: "stat_unit" },
-    { id: "itemMaster", label: "Item Master", icon: Package, group: "masters", permission: "stat_item" },
-    { id: "comboMaster", label: "Combos Master", icon: Layers, group: "masters", permission: "stat_combo" },
-    { id: "godownMaster", label: "Godown Master", icon: Warehouse, group: "masters", permission: "godownMaster" },
-    { id: "fbfFbaMaster", label: "FBF / FBA Master", icon: Box, group: "masters", permission: "fbfFbaMaster" },
-
-    // Inventory
-    { id: "currentStock", label: "Current Stock", icon: Package, group: "inventory", permission: "stat_current_stock" },
-    { id: "stockIn", label: "Stock In", icon: Truck, group: "inventory", permission: "stat_stock_in" },
-    { id: "fbfFbaManagement", label: "FBF / FBA Stock", icon: Package, group: "inventory", permission: "fbfFbaManagement" },
-    { id: "godownTransfer", label: "Godown Transfer", icon: ArrowRightLeft, group: "inventory", permission: "godownTransfer" },
-
-    // Order Processing
-    { id: "orderTracking", label: "Order Processing", icon: Package, group: "orders", permission: "orders" },
-    { id: "dispatch", label: " Dispatch", icon: Truck, group: "orders", permission: "dispatch" },
-    { id: "stockOut", label: "Stock Out", icon: Receipt, group: "orders", permission: "stat_stock_out" },
-
-    // Returns, Damaged & Installations
-    { id: "returns", label: "Returns", icon: RotateCcw, group: "operations", permission: "returns" },
-    { id: "damaged", label: "Damaged", icon: Bell, group: "operations", permission: "damage" },
-    { id: "installations", label: "Installations", icon: Wrench, badgeColor: "orange", group: "operations", permission: "installation" },
-
-    // Work
-    { id: "tasks", label: "Tasks", icon: ListChecks, group: "work", permission: "tasks" },
-    { id: "dailyTasks", label: "Daily Tasks", icon: ClipboardList, group: "work", permission: "dailyTasks" },
-    { id: "credentials", label: "Credentials", icon: KeyRound, group: "work", permission: "credentials" },
-
-    // Independent
-    { id: "billing", label: "Billing", icon: Receipt, permission: "billing" },
-    { id: "warranty", label: "Warranty Certs", icon: ShieldAlert, permission: "warranty" },
-  ].filter((item) => hasPermission(item.permission));
-
-  const hasGroup = (group) => navItems.some((i) => i.group === group);
-
-  // Which submenu the current page lives in, so it is open when you land on / reload that page.
-  const SETTINGS_GROUPS = {
-    master: ["companyMaster", "platformMaster", "deliveryPartnerMaster", "clientMaster", "carePackMaster"],
-    user: ["users", "roles", "userActivity"],
-    email: ["emailAccounts", "emailTemplates"],
-    admin: ["apiLogs", "backupRestore", "rateLimitSettings", "aiSettings", "googleDrive", "deletedItems"],
-  };
-  const groupOfTab = () => {
-    if (activeTab === "contracts") return "contracts";
-    if (activeTab === "sentEmails" || activeTab === "emailInbox") return "mainEmail";
-    const item = navItems.find((i) => i.group && i.id === activeTab);
-    if (item) return item.group;
-    return Object.keys(SETTINGS_GROUPS).find((g) => SETTINGS_GROUPS[g].includes(activeTab)) || null;
+  // Only one group is open at a time. Landing on (or reloading) a page opens the group it lives in.
+  const toggleGroup = (id) => setExpandedMenus((prev) => (prev[id] ? {} : { [id]: true }));
+  const groupOfActive = () => {
+    const menu = SETTINGS_TABS.includes(activeTab) ? SETTINGS_MENU : MAIN_MENU;
+    const hit = menu.find((e) => e.children && visible(e) && entryActive(e));
+    return hit ? hit.id : null;
   };
   const [syncedPath, setSyncedPath] = useState(null);
   if (syncedPath !== pathname) {
     setSyncedPath(pathname);
-    const g = groupOfTab();
+    const g = groupOfActive();
     if (g) setExpandedMenus({ [g]: true });
   }
 
-  if (!isSidebarVisible) {
-    const mastersGroup = ["categoryMaster","brandMaster","vendorMaster","categoryBrandMapping","unitMaster","itemMaster","comboMaster","godownMaster","fbfFbaMaster"];
-    const inventoryGroup = ["currentStock","stockIn","fbfFbaManagement","godownTransfer"];
-    const ordersGroup = ["orderTracking","dispatch","stockOut"];
-    const operationsGroup = ["returns","damaged","installations"];
-    const workGroup = ["tasks","dailyTasks","credentials"];
-    const mainEmailGroup = ["sentEmails","emailInbox"];
-    const settingsGroup = ["companyMaster","users","roles","userActivity","reports","profile","userGuide","settings","notifications","warrantyEmail","emailAccounts","emailTemplates","apiLogs","backupRestore","rateLimitSettings","aiSettings","platformMaster","deliveryPartnerMaster","clientMaster","carePackMaster","googleDrive","deletedItems"];
+  const renderLogo = (small) => (logoSrc ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={logoSrc} alt="Company Logo" className={`${small ? "h-8" : forceExpanded ? "h-10" : "h-11"} w-auto object-contain logo-invert`} />
+  ) : (
+    <div className={`${small ? "h-8 w-8" : "h-11 w-11"} rounded-xl bg-slate-100 flex items-center justify-center`} title="No logo uploaded">
+      <Building2 size={small ? 16 : 22} className="text-slate-300" />
+    </div>
+  ));
 
-    const expandTo = (group) => {
-      setIsSidebarVisible(true);
-      setExpandedMenus({ [group]: true });
+  // ---------------------------------------------------------------------------------- collapsed (icons only)
+  // One light bubble sits behind the active icon and slides to the next one when the page changes. It is placed from the real
+  // position of the active icon, so the section dividers and a scrolled menu do not throw it off.
+  const railNavRef = useRef(null);
+  const bubbleRef = useRef(null);
+  const showRail = !pinned;
+  useEffect(() => {
+    const nav = railNavRef.current, bubble = bubbleRef.current;
+    if (!showRail || !nav || !bubble) return;
+    const place = () => {
+      const el = nav.querySelector('[data-active="true"]');
+      if (!el) { bubble.style.opacity = "0"; return; }
+      const first = !bubble.dataset.placed;
+      if (first) bubble.style.transition = "none"; // the first placement is not animated, only later moves are
+      bubble.style.opacity = "1";
+      bubble.style.transform = `translateY(${el.offsetTop}px)`;
+      if (first) { void bubble.offsetHeight; bubble.style.transition = ""; bubble.dataset.placed = "1"; }
     };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [showRail, pathname, mainVisible.length, settingsVisible.length]);
+  const showFly = (id, el) => {
+    clearTimeout(flyTimer.current);
+    const r = el.getBoundingClientRect();
+    setFly({ id, top: r.top + r.height / 2, left: r.right + 12 });
+  };
+  const hideFly = () => { clearTimeout(flyTimer.current); flyTimer.current = setTimeout(() => setFly(null), 140); };
+  useEffect(() => () => clearTimeout(flyTimer.current), []);
 
-    return (
-      <aside className="bg-white border-r flex flex-col items-center py-3 w-16 transition-all">
-        {logoSrc ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={logoSrc} alt="Logo" className="h-8 w-auto object-contain mb-3 logo-invert" />
-        ) : (
-          <div className="h-8 w-8 mb-3 rounded-lg bg-slate-100 flex items-center justify-center" title="No logo uploaded">
-            <Building2 size={16} className="text-slate-300" />
-          </div>
-        )}
-        <nav className="flex-1 flex flex-col items-center gap-1.5 overflow-y-auto w-full px-2 py-1">
-          {hasPermission('dashboard') && (
-            <Link
-              href="/"
-              title="Dashboard"
-              className={`p-2.5 rounded-xl transition-colors ${activeTab === "dashboard" ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:bg-slate-100"}`}
-            >
-              <LayoutDashboard size={20} />
-            </Link>
+  // On the Settings pages the strip lists the Settings groups instead, with a way back to the dashboard.
+  const inSettings = SETTINGS_TABS.includes(activeTab);
+  const railItems = inSettings ? settingsVisible : mainVisible;
+  const flyEntry = fly ? railItems.find((x) => x.id === fly.id) : null;
+
+  const rail = (
+    <aside className="sb-rail h-full w-20 flex flex-col items-center py-2">
+      <div className="sb-pill relative flex flex-col items-center w-16 flex-1 min-h-0 rounded-[32px] py-3">
+        <div className="sb-pill-logo mb-3">{renderLogo(true)}</div>
+        <nav ref={railNavRef} className="sb-nav relative flex-1 flex flex-col items-center gap-2 overflow-y-auto w-full px-[9px] py-1" aria-label={inSettings ? "Settings menu" : "Main menu"}>
+          <span ref={bubbleRef} className="sb-bubble" aria-hidden="true" />
+          {inSettings && (
+            <div className="contents" onMouseEnter={(ev) => showFly("__back", ev.currentTarget.firstChild)} onMouseLeave={hideFly}>
+              <Link href="/" aria-label="Back to Dashboard" data-active={false} className="sb-icon"><LayoutDashboard size={21} /></Link>
+            </div>
           )}
-          {hasGroup("contracts") && (
-            <button
-              onClick={() => expandTo("contracts")}
-              title="Contracts"
-              className={`p-2.5 rounded-xl transition-colors ${activeTab === "contracts" ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:bg-slate-100"}`}
-            >
-              <FileText size={20} />
-            </button>
+          {!inSettings && favPages.length > 0 && (
+            <div className="contents" onMouseEnter={(ev) => showFly("__fav", ev.currentTarget.firstChild)} onMouseLeave={hideFly}>
+              <button type="button" onClick={(ev) => showFly("__fav", ev.currentTarget)} aria-label="Favourites" aria-haspopup="true" data-active={false} className="sb-icon"><Star size={21} /></button>
+            </div>
           )}
-          {hasGroup("masters") && (
-            <button
-              onClick={() => expandTo("masters")}
-              title="Masters"
-              className={`p-2.5 rounded-xl transition-colors ${mastersGroup.includes(activeTab) ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:bg-slate-100"}`}
-            >
-              <Tags size={20} />
-            </button>
-          )}
-          {hasGroup("inventory") && (
-            <button
-              onClick={() => expandTo("inventory")}
-              title="Inventory"
-              className={`p-2.5 rounded-xl transition-colors ${inventoryGroup.includes(activeTab) ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:bg-slate-100"}`}
-            >
-              <Warehouse size={20} />
-            </button>
-          )}
-          {hasGroup("orders") && (
-            <button
-              onClick={() => expandTo("orders")}
-              title="Order Processing"
-              className={`p-2.5 rounded-xl transition-colors ${ordersGroup.includes(activeTab) ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:bg-slate-100"}`}
-            >
-              <ShoppingCart size={20} />
-            </button>
-          )}
-          {hasPermission('billing') && (
-            <Link
-              href="/billing"
-              title="Billing"
-              className={`p-2.5 rounded-xl transition-colors ${activeTab === "billing" ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:bg-slate-100"}`}
-            >
-              <Receipt size={20} />
-            </Link>
-          )}
-          {hasPermission('warranty') && (
-            <Link
-              href="/warranty"
-              title="Warranty Certs"
-              className={`p-2.5 rounded-xl transition-colors ${activeTab === "warranty" ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:bg-slate-100"}`}
-            >
-              <ShieldAlert size={20} />
-            </Link>
-          )}
-          {(hasPermission('sentEmails') || hasPermission('emailInbox')) && (
-            <button
-              onClick={() => expandTo("mainEmail")}
-              title="Email"
-              className={`p-2.5 rounded-xl transition-colors ${mainEmailGroup.includes(activeTab) ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:bg-slate-100"}`}
-            >
-              <Mail size={20} />
-            </button>
-          )}
-          {hasGroup("work") && (
-            <button
-              onClick={() => expandTo("work")}
-              title="Work"
-              className={`p-2.5 rounded-xl transition-colors ${workGroup.includes(activeTab) ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:bg-slate-100"}`}
-            >
-              <ListChecks size={20} />
-            </button>
-          )}
-          {hasGroup("operations") && (
-            <button
-              onClick={() => expandTo("operations")}
-              title="Returns & Installations"
-              className={`p-2.5 rounded-xl transition-colors ${operationsGroup.includes(activeTab) ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:bg-slate-100"}`}
-            >
-              <RotateCcw size={20} />
-            </button>
-          )}
-          <Link
-            href="/profile"
-            title="Settings"
-            className={`p-2.5 rounded-xl transition-colors ${settingsGroup.includes(activeTab) ? "bg-indigo-600 text-white shadow-md" : "text-slate-500 hover:bg-slate-100"}`}
-          >
-            <Settings size={20} />
-          </Link>
+          {railItems.map((e, i) => {
+            const active = entryActive(e);
+            const prev = railItems[i - 1];
+            const divider = !inSettings && prev && SECTION_OF[e.id] !== SECTION_OF[prev.id] ? <div key={`d-${e.id}`} className="h-px w-6 sb-pill-line shrink-0" aria-hidden="true" /> : null;
+            const icon = <e.icon size={21} />;
+            return (
+              <React.Fragment key={e.id}>
+                {divider}
+                <div className="contents" onMouseEnter={(ev) => showFly(e.id, ev.currentTarget.firstChild)} onMouseLeave={hideFly} onFocus={(ev) => showFly(e.id, ev.currentTarget.firstChild)}>
+                  {e.children ? (
+                    <button type="button" onClick={(ev) => showFly(e.id, ev.currentTarget)} aria-label={e.label} aria-haspopup="true" data-active={active} className="sb-icon">{icon}</button>
+                  ) : (
+                    <Link href={e.path || `/${e.id}`} aria-label={e.label} data-active={active} className="sb-icon">{icon}</Link>
+                  )}
+                </div>
+              </React.Fragment>
+            );
+          })}
+          {!inSettings && <>
+            <div className="h-px w-6 sb-pill-line shrink-0" aria-hidden="true" />
+            <div className="contents" onMouseEnter={(ev) => showFly("__settings", ev.currentTarget.firstChild)} onMouseLeave={hideFly}>
+              <Link href={SETTINGS_BUTTON.path} aria-label="Settings" data-active={SETTINGS_TABS.includes(activeTab)} className="sb-icon"><Settings size={21} /></Link>
+            </div>
+          </>}
         </nav>
-        <button
-          onClick={() => setIsSidebarVisible(true)}
-          title="Expand Menu"
-          className="mt-2 p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors border border-slate-200 shadow-sm"
-        >
+        <button type="button" onClick={() => setPinned(true)} title="Keep the menu open" aria-label="Keep the menu open"
+          className="sb-pill-pin mt-2 p-2 rounded-full">
           <ChevronRight size={18} />
         </button>
-      </aside>
-    );
-  }
-
-  // Settings mode
-  if (['companyMaster','users','roles','userActivity','reports','profile','userGuide','settings','notifications','warrantyEmail','emailAccounts','emailTemplates','apiLogs','backupRestore','rateLimitSettings','aiSettings','platformMaster','deliveryPartnerMaster','clientMaster','carePackMaster','googleDrive','deletedItems'].includes(activeTab)) {
-    return (
-      <aside className="bg-white border-r flex flex-col w-64 h-full shrink-0 animate-sidebar-in transition-all">
-        <div className="p-4 flex items-center justify-between border-b border-slate-100">
-          <div className="flex flex-col items-center justify-center flex-1">
-            {logoSrc ? (
-              <img src={logoSrc} alt="Company Logo" className="h-12 w-auto object-contain logo-invert" />
-            ) : (
-              <div className="h-12 w-12 rounded-xl bg-slate-100 flex items-center justify-center" title="No logo uploaded">
-                <Building2 size={22} className="text-slate-300" />
-              </div>
-            )}
+      </div>
+      {fly && (
+        fly.id === "__fav" ? (
+          <div className="sb-fly" style={{ top: fly.top, left: fly.left }} onMouseEnter={() => clearTimeout(flyTimer.current)} onMouseLeave={hideFly} role="menu" aria-label="Favourites">
+            <div className="sb-fly-head">Favourites</div>
+            {favPages.map((l) => (
+              <Link key={l.id} href={l.path} role="menuitem" data-active={pageActive(l)} onClick={() => setFly(null)} className="sb-fly-item">
+                <l.icon size={16} className="shrink-0" /> <span className="truncate">{l.label}</span>
+              </Link>
+            ))}
           </div>
-          <button onClick={() => setIsSidebarVisible(false)} className="p-1 hover:bg-slate-100 rounded-full text-slate-400 border border-slate-200 shadow-sm">
-            <HideIcon size={18} />
-          </button>
+        ) : flyEntry?.children ? (
+          <div className="sb-fly" style={{ top: fly.top, left: fly.left }} onMouseEnter={() => clearTimeout(flyTimer.current)} onMouseLeave={hideFly} role="menu" aria-label={flyEntry.label}>
+            <div className="sb-fly-head">{flyEntry.label}</div>
+            {visibleChildren(flyEntry).map((c) => (
+              <Link key={c.id} href={childPath(c)} role="menuitem" data-active={childActive(c)} onClick={() => setFly(null)} className="sb-fly-item">
+                <c.icon size={16} className="shrink-0" /> <span className="truncate">{c.label}</span>
+              </Link>
+            ))}
+          </div>
+        ) : (
+          <div className="sb-fly sb-fly-tip" style={{ top: fly.top, left: fly.left }} role="tooltip">
+            {fly.id === "__back" ? "Back to Dashboard" : fly.id === "__settings" ? "Settings" : flyEntry?.label}
+          </div>
+        )
+      )}
+    </aside>
+  );
+
+  // The open menu has the same blue pill look as the slim strip, so hovering does not change the style.
+  const fullCls = forceExpanded
+    ? "sb-full sb-full-pill flex flex-col w-64 h-full shrink-0"
+    : "sb-full sb-full-pill flex flex-col m-2 h-[calc(100%-16px)] w-[calc(100%-16px)] rounded-[32px] shrink-0 overflow-hidden";
+
+  // Back to the slim strip once the menu has been kept open (the same choice is in My Preferences > Keep the sidebar open).
+  const collapseBtn = forceExpanded ? null : (
+    <button type="button" onClick={() => setPinned(false)} className="sb-item" title="Switch back to the slim menu">
+      <PanelLeftClose size={18} className="shrink-0" /> <span>Collapse menu</span>
+    </button>
+  );
+
+  // ---------------------------------------------------------------------------------- full-width pieces
+  const renderLink = (e, isChild = false) => {
+    const active = isChild ? childActive(e) : entryActive(e);
+    const href = e.path || `/${e.id}`;
+    const link = (
+      <Link href={href} data-active={active} aria-current={active ? "page" : undefined} className={isChild ? "sb-item sb-child" : "sb-item"}>
+        <e.icon size={isChild ? 14 : 18} className="shrink-0" /> <span className="min-w-0 truncate" title={e.label}>{e.label}</span>
+      </Link>
+    );
+    if (inSettings) return React.cloneElement(link, { key: e.id });
+    const on = favIds.includes(e.id);
+    return (
+      <div key={e.id} className="sb-row">
+        {link}
+        <button type="button" className="sb-star" data-on={on} aria-pressed={on} aria-label={on ? `Remove ${e.label} from favourites` : `Add ${e.label} to favourites`} title={on ? "Remove from favourites" : "Add to favourites"}
+          onClick={(ev) => { ev.preventDefault(); ev.stopPropagation(); toggleFav(e.id); }}><Star size={13} /></button>
+      </div>
+    );
+  };
+
+  const renderGroup = (e) => {
+    const open = !!expandedMenus[e.id];
+    const active = entryActive(e);
+    return (
+      <div key={e.id}>
+        <button type="button" onClick={() => toggleGroup(e.id)} aria-expanded={open} data-active={active && !open} data-open={open} className="sb-item sb-group">
+          <e.icon size={18} className="shrink-0" /> <span className="min-w-0 flex-1 truncate text-left" title={e.label}>{e.label}</span>
+          <ChevronDown size={15} className={`sb-chevron shrink-0 ${open ? "sb-chevron-open" : ""}`} />
+        </button>
+        <div className="sb-collapse" data-open={open}>
+          <div className="sb-collapse-inner" inert={!open}>
+            <div className="sb-children">{visibleChildren(e).map((c) => renderLink(c, true))}</div>
+          </div>
         </div>
-        <div className="p-4 font-bold text-indigo-600 text-lg text-center">
-          Inventory Management
-        </div>
-        <div className="px-4 py-3 flex items-center gap-2.5 border-b border-slate-100">
-          <Settings size={18} className="text-indigo-600" />
-          <span className="font-bold text-indigo-600 text-base">Settings</span>
-        </div>
-        <nav className="flex-1 px-2 py-2 flex flex-col overflow-y-auto gap-1 min-h-0">
-          <Link href="/profile" className={`w-full flex gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${activeTab === 'profile' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-            <User size={18} /> <span>My Profile</span>
-          </Link>
-          <Link href="/userGuide" className={`w-full flex gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${activeTab === 'userGuide' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-            <BookOpen size={18} /> <span>User Guide</span>
-          </Link>
-          {(hasPermission('companyMaster') || hasPermission('platformMaster') || hasPermission('deliveryPartnerMaster') || hasPermission('clientMaster') || hasPermission('carePackMaster')) && (
-            <div className="space-y-1">
-              <button onClick={() => toggleSubmenu('master')} className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-600 hover:bg-slate-100">
-                <div className="flex items-center gap-3"><Database size={18} /><span>Master</span></div>
-                {expandedMenus.master ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              </button>
-              {expandedMenus.master && (
-                <div className="space-y-1 ml-4 border-l border-slate-100 animate-in slide-in-from-top-1">
-                  {hasPermission('companyMaster') && (
-                    <Link href="/companyMaster" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'companyMaster' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <Building2 size={14} className="flex-shrink-0" /> <span className="truncate">Company Master</span>
-                    </Link>
-                  )}
-                  {hasPermission('platformMaster') && (
-                    <Link href="/platformMaster" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'platformMaster' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <Globe size={14} className="flex-shrink-0" /> <span className="truncate">Selling Platforms</span>
-                    </Link>
-                  )}
-                  {hasPermission('deliveryPartnerMaster') && (
-                    <Link href="/deliveryPartnerMaster" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'deliveryPartnerMaster' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <Truck size={14} className="flex-shrink-0" /> <span className="truncate">Delivery Partners</span>
-                    </Link>
-                  )}
-                  {hasPermission('clientMaster') && (
-                    <Link href="/clientMaster" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'clientMaster' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <UsersIcon size={14} className="flex-shrink-0" /> <span className="truncate">Client Master</span>
-                    </Link>
-                  )}
-                  {hasPermission('carePackMaster') && (
-                    <Link href="/carePackMaster" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'carePackMaster' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <ShieldCheck size={14} className="flex-shrink-0" /> <span className="truncate">Care Pack</span>
-                    </Link>
-                  )}
-                </div>
-              )}
+      </div>
+    );
+  };
+
+  const renderMenu = (items, withSections) => {
+    let last = null;
+    return items.map((e) => {
+      const section = withSections ? SECTION_OF[e.id] : null;
+      const label = section && section !== last ? section : null;
+      if (withSections) last = section;
+      return (
+        <React.Fragment key={e.id}>
+          {label && <div className="sb-section">{label}</div>}
+          {e.children ? renderGroup(e) : renderLink(e)}
+        </React.Fragment>
+      );
+    });
+  };
+
+  const renderHeader = (children) => (
+    <>
+      <div className={`${forceExpanded ? "p-2" : "px-4 pt-4 pb-3"} flex items-center justify-between`}>
+        <div className="flex flex-col items-center justify-center flex-1"><div className="sb-logo-card">{renderLogo(false)}</div></div>
+      </div>
+      {children}
+    </>
+  );
+
+  // ---------------------------------------------------------------------------------- Settings menu
+  const settingsMenu = () => {
+    return (
+      <aside className={`${fullCls} animate-sidebar-in`}>
+        {renderHeader(
+          <>
+            {!forceExpanded && <div className="px-4 pb-3 sb-brand-title text-center">Inventory Management</div>}
+            <div className="px-4 py-2.5 flex items-center gap-2.5 border-y border-slate-100">
+              <Settings size={17} className="sb-brand-text" />
+              <span className="font-semibold text-[15px] sb-brand-text">Settings</span>
             </div>
-          )}
-          {(hasPermission('users') || hasPermission('roles') || hasPermission('userActivity')) && (
-            <div className="space-y-1">
-              <button onClick={() => toggleSubmenu('user')} className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-600 hover:bg-slate-100">
-                <div className="flex items-center gap-3"><UsersIcon size={18} /><span>User</span></div>
-                {expandedMenus.user ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              </button>
-              {expandedMenus.user && (
-                <div className="space-y-1 ml-4 border-l border-slate-100 animate-in slide-in-from-top-1">
-                  {hasPermission('users') && (
-                    <Link href="/users" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'users' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <UsersIcon size={14} className="flex-shrink-0" /> <span className="truncate">User Management</span>
-                    </Link>
-                  )}
-                  {hasPermission('roles') && (
-                    <Link href="/roles" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'roles' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <Briefcase size={14} className="flex-shrink-0" /> <span className="truncate">Manage Roles</span>
-                    </Link>
-                  )}
-                  {hasPermission('userActivity') && (
-                    <Link href="/userActivity" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'userActivity' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <History size={14} className="flex-shrink-0" /> <span className="truncate">User Activity</span>
-                    </Link>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          {hasPermission('reports') && (
-            <Link href="/reports" className={`w-full flex gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${activeTab === 'reports' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-              <FileText size={18} /> <span>Reports</span>
-            </Link>
-          )}
-          {hasPermission('notifications') && (
-            <Link href="/notifications" className={`w-full flex gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${activeTab === 'notifications' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-              <Bell size={18} /> <span>Notifications</span>
-            </Link>
-          )}
-          {(hasPermission('emailAccounts') || hasPermission('emailTemplates')) && (
-            <div className="space-y-1">
-              <button onClick={() => toggleSubmenu('email')} className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-600 hover:bg-slate-100">
-                <div className="flex items-center gap-3"><Mail size={18} /><span>Email</span></div>
-                {expandedMenus.email ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              </button>
-              {expandedMenus.email && (
-                <div className="space-y-1 ml-4 border-l border-slate-100 animate-in slide-in-from-top-1">
-                  {hasPermission('emailAccounts') && (
-                    <Link href="/emailAccounts" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'emailAccounts' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <Mail size={14} className="flex-shrink-0" /> <span className="truncate">Email Accounts</span>
-                    </Link>
-                  )}
-                  {hasPermission('emailTemplates') && (
-                    <Link href="/emailTemplates" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'emailTemplates' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <FileText size={14} className="flex-shrink-0" /> <span className="truncate">Email Templates</span>
-                    </Link>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          {(hasPermission('apiLogs') || hasPermission('backupRestore') || hasPermission('rateLimitSettings') || hasPermission('aiSettings') || hasPermission('googleDrive') || hasPermission('deletedItems')) && (
-            <div className="space-y-1">
-              <button onClick={() => toggleSubmenu('admin')} className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-600 hover:bg-slate-100">
-                <div className="flex items-center gap-3"><ShieldAlert size={18} /><span>Admin</span></div>
-                {expandedMenus.admin ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              </button>
-              {expandedMenus.admin && (
-                <div className="space-y-1 ml-4 border-l border-slate-100 animate-in slide-in-from-top-1">
-                  {hasPermission('apiLogs') && (
-                    <Link href="/apiLogs" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'apiLogs' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <ShieldAlert size={14} className="flex-shrink-0" /> <span className="truncate">API Logs</span>
-                    </Link>
-                  )}
-                  {hasPermission('backupRestore') && (
-                    <Link href="/backupRestore" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'backupRestore' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <DatabaseBackup size={14} className="flex-shrink-0" /> <span className="truncate">Backup &amp; Restore</span>
-                    </Link>
-                  )}
-                  {hasPermission('rateLimitSettings') && (
-                    <Link href="/rateLimitSettings" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'rateLimitSettings' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <ShieldHalf size={14} className="flex-shrink-0" /> <span className="truncate">Rate Limiting</span>
-                    </Link>
-                  )}
-                  {hasPermission('aiSettings') && (
-                    <Link href="/aiSettings" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'aiSettings' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <Sparkles size={14} className="flex-shrink-0" /> <span className="truncate">AI Settings</span>
-                    </Link>
-                  )}
-                  {hasPermission('googleDrive') && (
-                    <Link href="/googleDrive" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'googleDrive' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <HardDrive size={14} className="flex-shrink-0" /> <span className="truncate">Google Drive</span>
-                    </Link>
-                  )}
-                  {hasPermission('deletedItems') && (
-                    <Link href="/deletedItems" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'deletedItems' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                      <RotateCcw size={14} className="flex-shrink-0" /> <span className="truncate">Deleted Items</span>
-                    </Link>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+          </>
+        )}
+        <nav className="sb-nav flex-1 px-2 py-2 flex flex-col overflow-y-auto gap-1 min-h-0" aria-label="Settings menu">
+          {renderMenu(settingsVisible, false)}
         </nav>
         <div className="shrink-0 px-2 pb-2 border-t border-slate-100 pt-2">
-          <Link href="/" className="w-full flex gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-500 hover:bg-indigo-50 hover:text-indigo-600">
-            <LayoutDashboard size={18} /> <span>Back to Dashboard</span>
-          </Link>
+          <Link href="/" className="sb-item"><LayoutDashboard size={18} className="shrink-0" /> <span>Back to Dashboard</span></Link>
+          {collapseBtn}
         </div>
       </aside>
     );
-  }
+  };
 
-  // Normal mode
-  return (
-    <aside className="bg-white border-r flex flex-col w-64 h-full shrink-0 transition-all">
-      <div className="p-4 flex items-center justify-between border-b border-slate-100">
-        <div className="flex flex-col items-center justify-center flex-1">
-          {logoSrc ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={logoSrc} alt="Company Logo" className="h-12 w-auto object-contain logo-invert" />
-          ) : (
-            <div className="h-12 w-12 rounded-xl bg-slate-100 flex items-center justify-center" title="No logo uploaded">
-              <Building2 size={22} className="text-slate-300" />
-            </div>
-          )}
-        </div>
-        <button onClick={() => setIsSidebarVisible(false)} className="p-1 hover:bg-slate-100 rounded-full text-slate-400 border border-slate-200 shadow-sm">
-          <HideIcon size={18} />
-        </button>
-      </div>
-      <div className="p-4 font-bold text-indigo-600 text-lg text-center">Inventory Management</div>
-      <nav className="flex-1 px-2 space-y-1 overflow-y-auto pb-4">
-        {hasPermission('dashboard') && (
-          <Link
-            href="/"
-            className={`w-full flex gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${activeTab === "dashboard" ? "bg-indigo-50 text-indigo-600" : "text-slate-600 hover:bg-slate-100"}`}
-          >
-            <LayoutDashboard size={18} />
-            <span>Dashboard</span>
-          </Link>
-        )}
-
-        {/* CONTRACTS */}
-        {hasGroup("contracts") && (
-          <div className="space-y-1">
-            <button onClick={() => toggleSubmenu("contracts")} className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-600 hover:bg-slate-100">
-              <div className="flex items-center gap-3"><FileText size={18} /><span>Contracts</span></div>
-              {expandedMenus.contracts ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-            {expandedMenus.contracts && (
-              <div className="space-y-1 ml-4 border-l border-slate-100 animate-in slide-in-from-top-1">
-                {navItems.filter(i => i.group === "contracts").map(item => (
-                  <Link key={item.id} href={item.path || `/${item.id}`} className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${pathname === (item.path || `/${item.id}`) ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                    {item.icon && <item.icon size={14} className="flex-shrink-0" />} <span className="truncate">{item.label}</span>
-                  </Link>
-                ))}
+  // ---------------------------------------------------------------------------------- main menu
+  const mainMenu = () => (
+    <aside className={fullCls}>
+      {renderHeader(!forceExpanded && <div className="px-4 pb-3 sb-brand-title text-center">Inventory Management</div>)}
+      <nav className="sb-nav flex-1 px-2 pb-3 flex flex-col overflow-y-auto gap-1 min-h-0 border-t border-slate-100 pt-2" aria-label="Main menu">
+        {favPages.length > 0 && (
+          <>
+            <div className="sb-section">Favourites</div>
+            {favPages.map((l) => (
+              <div key={`fav-${l.id}`} className="sb-row">
+                <Link href={l.path} data-active={pageActive(l)} className="sb-item"><l.icon size={18} className="shrink-0" /> <span className="min-w-0 truncate" title={l.label}>{l.label}</span></Link>
+                <button type="button" className="sb-star" data-on="true" aria-pressed="true" aria-label={`Remove ${l.label} from favourites`} title="Remove from favourites" onClick={() => toggleFav(l.id)}><Star size={13} /></button>
               </div>
-            )}
-          </div>
+            ))}
+          </>
         )}
-
-        {/* MASTERS */}
-        {hasGroup("masters") && (
-          <div className="space-y-1">
-            <button onClick={() => toggleSubmenu("masters")} className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-600 hover:bg-slate-100">
-              <div className="flex items-center gap-3"><Package size={18} /><span>Masters</span></div>
-              {expandedMenus.masters ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-            {expandedMenus.masters && (
-              <div className="space-y-1 ml-4 border-l border-slate-100 animate-in slide-in-from-top-1">
-                {navItems.filter(i => i.group === "masters").map(item => (
-                  <Link key={item.id} href={`/${item.id}`} className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === item.id ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                    {item.icon && <item.icon size={14} className="flex-shrink-0" />} <span className="truncate">{item.label}</span>
-                  </Link>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* INVENTORY */}
-        {hasGroup("inventory") && (
-          <div className="space-y-1">
-            <button onClick={() => toggleSubmenu("inventory")} className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-600 hover:bg-slate-100">
-              <div className="flex items-center gap-3"><Warehouse size={18} /><span>Inventory</span></div>
-              {expandedMenus.inventory ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-            {expandedMenus.inventory && (
-              <div className="space-y-1 ml-4 border-l border-slate-100 animate-in slide-in-from-top-1">
-                {navItems.filter(i => i.group === "inventory").map(item => (
-                  <Link key={item.id} href={`/${item.id}`} className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === item.id ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                    {item.icon && <item.icon size={14} className="flex-shrink-0" />} <span className="truncate">{item.label}</span>
-                  </Link>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ORDER PROCESSING */}
-        {hasGroup("orders") && (
-          <div className="space-y-1">
-            <button onClick={() => toggleSubmenu("orders")} className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-600 hover:bg-slate-100">
-              <div className="flex items-center gap-3"><ShoppingCart size={18} /><span>Order Processing</span></div>
-              {expandedMenus.orders ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-            {expandedMenus.orders && (
-              <div className="space-y-1 ml-4 border-l border-slate-100 animate-in slide-in-from-top-1">
-                {navItems.filter(i => i.group === "orders").map(item => (
-                  <Link key={item.id} href={`/${item.id}`} className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === item.id ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                    {item.icon && <item.icon size={14} className="flex-shrink-0" />} <span className="truncate">{item.label}</span>
-                  </Link>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* BILLING */}
-        {hasPermission('billing') && (
-          <Link href="/billing" className={`w-full flex gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${activeTab === 'billing' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-            <Receipt size={18} /> <span>Billing</span>
-          </Link>
-        )}
-
-        {/* WARRANTY */}
-        {hasPermission('warranty') && (
-          <Link href="/warranty" className={`w-full flex gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${activeTab === 'warranty' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-            <ShieldAlert size={18} /> <span>Warranty Certs</span>
-          </Link>
-        )}
-
-        {/* EMAIL (Sent Emails + Email Inbox) */}
-        {(hasPermission('sentEmails') || hasPermission('emailInbox')) && (
-          <div className="space-y-1">
-            <button onClick={() => toggleSubmenu('mainEmail')} className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-600 hover:bg-slate-100">
-              <div className="flex items-center gap-3"><Mail size={18} /><span>Email</span></div>
-              {expandedMenus.mainEmail ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-            {expandedMenus.mainEmail && (
-              <div className="space-y-1 ml-4 border-l border-slate-100 animate-in slide-in-from-top-1">
-                {hasPermission('sentEmails') && (
-                  <Link href="/sentEmails" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'sentEmails' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                    <Send size={14} className="flex-shrink-0" /> <span className="truncate">Sent Emails</span>
-                  </Link>
-                )}
-                {hasPermission('emailInbox') && (
-                  <Link href="/emailInbox" className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === 'emailInbox' ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                    <Inbox size={14} className="flex-shrink-0" /> <span className="truncate">Email Inbox</span>
-                  </Link>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* WORK (Tasks, Daily Tasks, Credentials) */}
-        {hasGroup("work") && (
-          <div className="space-y-1">
-            <button onClick={() => toggleSubmenu("work")} className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-600 hover:bg-slate-100">
-              <div className="flex items-center gap-3"><ListChecks size={18} /><span>Work</span></div>
-              {expandedMenus.work ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-            {expandedMenus.work && (
-              <div className="space-y-1 ml-4 border-l border-slate-100 animate-in slide-in-from-top-1">
-                {navItems.filter(i => i.group === "work").map(item => (
-                  <Link key={item.id} href={`/${item.id}`} className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors ${activeTab === item.id ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                    {item.icon && <item.icon size={14} className="flex-shrink-0" />} <span className="truncate">{item.label}</span>
-                  </Link>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* OPERATIONS (Returns, Damaged, Installations) */}
-        {hasGroup("operations") && (
-          <div className="space-y-1">
-            <button onClick={() => toggleSubmenu("operations")} className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-600 hover:bg-slate-100">
-              <div className="flex items-center gap-3"><RotateCcw size={18} /><span>Returns & Installations</span></div>
-              {expandedMenus.operations ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            </button>
-            {expandedMenus.operations && (
-              <div className="space-y-1 ml-4 border-l border-slate-100 animate-in slide-in-from-top-1">
-                {navItems.filter(i => i.group === "operations").map(item => (
-                  <Link key={item.id} href={`/${item.id}`} className={`w-full flex items-center gap-3 pl-4 pr-3 py-2 rounded-lg text-sm font-medium transition-colors relative ${activeTab === item.id ? 'bg-indigo-50 text-indigo-600' : 'text-slate-600 hover:bg-slate-100'}`}>
-                    {item.icon && <item.icon size={14} />}
-                    <span>{item.label}</span>
-                    {item.badge && (
-                      <span className={`ml-auto text-xs font-bold px-1.5 py-0.5 rounded-full ${item.badgeColor === 'orange' ? 'bg-orange-100 text-orange-600' : 'bg-indigo-100 text-indigo-600'}`}>
-                        {item.badge}
-                      </span>
-                    )}
-                  </Link>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* SETTINGS */}
-        <Link href="/profile" className="w-full flex gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors text-slate-600 hover:bg-slate-100">
-          <Settings size={18} /> <span>Settings</span>
-        </Link>
-
+        {renderMenu(mainVisible, true)}
       </nav>
+      <div className="shrink-0 px-2 pb-2 border-t border-slate-100 pt-2">
+        <Link href={SETTINGS_BUTTON.path} className="sb-item" data-active={false}><Settings size={18} className="shrink-0" /> <span>Settings</span></Link>
+        {collapseBtn}
+      </div>
     </aside>
+  );
+
+  const full = SETTINGS_TABS.includes(activeTab) ? settingsMenu() : mainMenu();
+  if (forceExpanded) return full; // the phone menu: always open
+
+  const palette = paletteOpen && (
+    <div className="fixed inset-0 z-[120] flex items-start justify-center bg-slate-900/50 px-4 pt-[14vh] backdrop-blur-sm ims-fade" onMouseDown={(ev) => { if (ev.target === ev.currentTarget) setPaletteOpen(false); }}>
+      <div className="w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl" role="dialog" aria-label="Command bar">
+        <div className="flex items-center gap-3 border-b border-slate-100 px-4">
+          <SearchIcon size={18} className="shrink-0 text-slate-400" />
+          <input ref={paletteInputRef} value={paletteQuery} onChange={(ev) => { setPaletteQuery(ev.target.value); setPaletteIdx(0); }}
+            onKeyDown={(ev) => {
+              if (ev.key === "ArrowDown") { ev.preventDefault(); setPaletteIdx((i) => Math.min(i + 1, paletteRows.length - 1)); }
+              else if (ev.key === "ArrowUp") { ev.preventDefault(); setPaletteIdx((i) => Math.max(i - 1, 0)); }
+              else if (ev.key === "Enter") { ev.preventDefault(); runPalette(paletteRows[paletteIdx]); }
+            }}
+            placeholder="Go to a page, or type 3+ letters to search an order or serial..." className="w-full bg-transparent py-4 text-[15px] text-slate-800 outline-none placeholder:text-slate-400" />
+          <kbd className="rounded-md border border-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-400">Esc</kbd>
+        </div>
+        <div className="max-h-[50vh] overflow-y-auto p-2">
+          {!pq && favPages.length > 0 && <div className="px-3 pb-1 pt-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Favourites and pages</div>}
+          {paletteRows.length === 0 && <div className="px-3 py-6 text-center text-sm text-slate-400">No page matches. Type 3 or more letters to search orders and serials.</div>}
+          {paletteRows.map((row, i) => (
+            <button key={row.key} type="button" onMouseEnter={() => setPaletteIdx(i)} onClick={() => runPalette(row)}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition-colors ${i === paletteIdx ? "bg-indigo-50 text-indigo-700" : "text-slate-700 hover:bg-slate-50"}`}>
+              {row.page ? (
+                <>
+                  <row.page.icon size={17} className="shrink-0" />
+                  <span className="min-w-0 flex-1 truncate font-semibold">{row.page.label}{row.page.group ? <span className="ml-2 text-xs font-medium text-slate-400">{row.page.group}</span> : null}</span>
+                  {favIds.includes(row.page.id) && <Star size={13} className="shrink-0 fill-amber-400 text-amber-400" />}
+                </>
+              ) : (
+                <>
+                  <SearchIcon size={17} className="shrink-0" />
+                  <span className="min-w-0 flex-1 truncate font-semibold">Search orders and serials for &ldquo;{row.search}&rdquo;</span>
+                </>
+              )}
+              {i === paletteIdx && <CornerDownLeft size={14} className="shrink-0 text-indigo-400" />}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50 px-4 py-2 text-[11px] text-slate-400">
+          <span>Up/Down to move, Enter to open</span><span>Ctrl + K to open or close</span>
+        </div>
+      </div>
+    </div>
+  );
+
+  // desktop: the strip is narrow; while the mouse is on it the menu opens and the page makes room for it (and moves back when it closes)
+  return (
+    <div
+      className={`relative h-full shrink-0 overflow-hidden transition-[width] duration-200 ease-out ${pinned ? "w-64" : "w-20"}`}
+    >
+      {pinned ? full : rail}
+      {palette}
+    </div>
   );
 }

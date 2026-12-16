@@ -3,12 +3,12 @@ import React, { useEffect, useState, useCallback, useRef, useMemo } from "react"
 import Swal from "sweetalert2";
 import {
   KeyRound, Plus, Loader2, Eye, EyeOff, Copy, Pencil, Trash2, History, X, ExternalLink,
-  Search, Wand2, Lock, RotateCcw,
+  Search, Wand2, Lock, RotateCcw, Users,
 } from "lucide-react";
 import { credentialsService } from "@/lib/services/credentialsService";
 
 const REVEAL_MS = 15000;
-const EMPTY_FORM = { title: "", username: "", password: "", url: "", category: "", notes: "", customFields: [] };
+const EMPTY_FORM = { title: "", username: "", password: "", url: "", category: "", notes: "", isRestricted: false, customFields: [] };
 
 const fmtDate = (v) => {
   if (!v) return null;
@@ -125,9 +125,9 @@ export default function Credentials() {
     if (await copyText(text)) toast("Copied");
   };
 
-  const openCreate = () => {
+  const openCreate = (isPrivate = false) => {
     setEditingGuid(null);
-    setForm(EMPTY_FORM);
+    setForm({ ...EMPTY_FORM, isRestricted: isPrivate });
     setShowFormPassword(false);
     setShowForm(true);
   };
@@ -136,7 +136,7 @@ export default function Credentials() {
     setEditingGuid(c.guid);
     setForm({
       title: c.title || "", username: c.username || "", password: "", url: c.url || "",
-      category: c.category || "", notes: c.notes || "",
+      category: c.category || "", notes: c.notes || "", isRestricted: !!c.isRestricted,
       // secret values are never sent to the browser — a blank value on an
       // existing secret field means "keep as is"
       customFields: (c.customFields || []).map((f) => ({ id: f.id, label: f.label, secret: f.secret, value: f.secret ? "" : (f.value || ""), hasValue: f.hasValue })),
@@ -155,7 +155,7 @@ export default function Credentials() {
     try {
       const payload = {
         title: form.title.trim(), username: form.username.trim(), url: form.url.trim(),
-        category: form.category || null, notes: form.notes.trim() || null,
+        category: form.category || null, notes: form.notes.trim() || null, isRestricted: !!form.isRestricted,
         customFields: form.customFields.map((f) => ({ id: f.id, label: f.label, secret: f.secret, value: f.value })),
       };
       if (form.password) payload.password = form.password;
@@ -309,9 +309,14 @@ export default function Credentials() {
           </div>
         </div>
         {canManage && (
-          <button onClick={openCreate} className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-md shadow-indigo-100">
-            <Plus size={16} /> Add Credential
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={() => openCreate(false)} className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-md shadow-indigo-100">
+              <Plus size={16} /> Public Credential
+            </button>
+            <button onClick={() => openCreate(true)} className="bg-amber-500 hover:bg-amber-600 text-white px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-md shadow-amber-100">
+              <Lock size={15} /> Private Credential
+            </button>
+          </div>
         )}
       </div>
 
@@ -380,6 +385,7 @@ export default function Credentials() {
                     <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}><PasswordCell c={c} /></td>
                     <td className="py-3 px-4">
                       {c.category && <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-indigo-50 text-indigo-700 border-indigo-200">{c.category}</span>}
+                      {c.isRestricted && <span title="Only the creator and Admin can see this" className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-50 text-amber-700 border-amber-200"><Lock size={10} /> Private</span>}
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-500 whitespace-nowrap">
                       {c.passwordChangedAt ? <>{fmtDate(c.passwordChangedAt)}<br /><span className="text-slate-400">by {c.passwordChangedByName || "—"}</span></> : "—"}
@@ -404,13 +410,14 @@ export default function Credentials() {
       {selected && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setSelected(null)}>
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl p-6 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-start justify-between gap-4 mb-4">
+            <div className="-mx-6 -mt-6 mb-5 flex items-start justify-between gap-3 rounded-t-2xl bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-3.5 text-white">
               <div>
-                <h3 className="text-lg font-black text-slate-800">{selected.title}</h3>
+                <h3 className="text-base font-extrabold text-white">{selected.title}</h3>
                 {viewAll && selected.companyName && <p className="text-[11px] font-bold text-indigo-500 uppercase tracking-wider mt-0.5">{selected.companyName}</p>}
                 {selected.category && <span className="inline-block mt-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-indigo-50 text-indigo-700 border-indigo-200">{selected.category}</span>}
+                {selected.isRestricted && <span className="inline-flex items-center gap-1 mt-1.5 ml-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-amber-50 text-amber-700 border-amber-200"><Lock size={10} /> Private</span>}
               </div>
-              <button onClick={() => setSelected(null)} className="p-1.5 hover:bg-slate-100 rounded-lg"><X size={18} /></button>
+              <button onClick={() => setSelected(null)} className="p-1.5 text-white hover:bg-white/20 rounded-lg"><X size={18} /></button>
             </div>
 
             <div className="grid grid-cols-2 gap-4 bg-slate-50 rounded-xl p-4 mb-4">
@@ -481,9 +488,14 @@ export default function Credentials() {
       {showForm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl p-6 max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-black text-slate-800">{editingGuid ? "Edit Credential" : "Add Credential"}</h3>
-              <button onClick={() => setShowForm(false)} className="p-1.5 hover:bg-slate-100 rounded-lg"><X size={18} /></button>
+            <div className={`-mx-6 -mt-6 mb-5 flex items-center justify-between gap-3 rounded-t-2xl bg-gradient-to-r ${form.isRestricted ? "from-amber-500 to-orange-500" : "from-indigo-600 to-violet-600"} px-6 py-3.5 text-white`}>
+              <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                {editingGuid ? "Edit Credential" : "Add Credential"}
+                <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${form.isRestricted ? "bg-amber-50 text-amber-700 border-amber-200" : "bg-indigo-50 text-indigo-700 border-indigo-200"}`}>
+                  {form.isRestricted ? <><Lock size={10} /> Private</> : <><Users size={10} /> Public</>}
+                </span>
+              </h3>
+              <button onClick={() => setShowForm(false)} className="p-1.5 text-white hover:bg-white/20 rounded-lg"><X size={18} /></button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-5 gap-y-3">
@@ -573,9 +585,9 @@ export default function Credentials() {
       {showCatManager && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setShowCatManager(false)}>
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-1">
-              <h3 className="text-lg font-black text-slate-800">Categories</h3>
-              <button onClick={() => setShowCatManager(false)} className="p-1.5 hover:bg-slate-100 rounded-lg"><X size={18} /></button>
+            <div className="-mx-6 -mt-6 mb-5 flex items-center justify-between gap-3 rounded-t-2xl bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-3.5 text-white">
+              <h3 className="text-base font-extrabold text-white">Categories</h3>
+              <button onClick={() => setShowCatManager(false)} className="p-1.5 text-white hover:bg-white/20 rounded-lg"><X size={18} /></button>
             </div>
             <p className="text-xs text-slate-500 mb-4">Click a name to rename it (credentials using it move to the new name). A category that credentials still use can&apos;t be deleted.</p>
             <div className="space-y-1.5 mb-4">
@@ -608,9 +620,9 @@ export default function Credentials() {
       {historyFor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setHistoryFor(null)}>
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-xl p-6 max-h-[85vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-1">
-              <h3 className="text-lg font-black text-slate-800">Password History</h3>
-              <button onClick={() => setHistoryFor(null)} className="p-1.5 hover:bg-slate-100 rounded-lg"><X size={18} /></button>
+            <div className="-mx-6 -mt-6 mb-5 flex items-center justify-between gap-3 rounded-t-2xl bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-3.5 text-white">
+              <h3 className="text-base font-extrabold text-white">Password History</h3>
+              <button onClick={() => setHistoryFor(null)} className="p-1.5 text-white hover:bg-white/20 rounded-lg"><X size={18} /></button>
             </div>
             <p className="text-xs text-slate-500 mb-4">{historyFor.title} — the last 10 previous passwords are kept.</p>
             <div className="bg-slate-50 rounded-xl p-3 mb-3 text-xs text-slate-600">

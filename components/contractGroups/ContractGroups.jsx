@@ -3,13 +3,120 @@ import React, { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useCompany } from "@/lib/client/CompanyContext";
 import Swal from "sweetalert2";
-import { Layers, Plus, Loader2, Pencil, Check, X, Trash2, Columns3, Sparkles } from "lucide-react";
+import { Layers, Plus, Loader2, Pencil, Check, X, Trash2, Columns3, Sparkles, Merge, Type, Hash, CalendarDays, ListChecks } from "lucide-react";
 import { contractGroupsService, MATCH_FIELD_OPTIONS } from "@/lib/services/contractGroupsService";
 import Pagination from "./Pagination";
 import ExcelTools from "./ExcelTools";
+import MergeGroupsModal from "./MergeGroupsModal";
+import { canGroup } from "@/lib/client/groupPermissions";
 
 const fmtINR = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 const errMsg = (err, fallback) => err?.response?.data?.message || fallback;
+
+// Adds a column of the group list table. A Dropdown column takes its choices one by one (each becomes a chip).
+const COLUMN_TYPES = [
+  { key: "text", label: "Text", hint: "Any words", icon: Type },
+  { key: "number", label: "Number", hint: "Amounts, counts", icon: Hash },
+  { key: "date", label: "Date", hint: "Pick a date", icon: CalendarDays },
+  { key: "dropdown", label: "Dropdown", hint: "Choose from a list", icon: ListChecks },
+];
+function AddColumnModal({ existing, onClose, onAdded }) {
+  const [label, setLabel] = useState("");
+  const [type, setType] = useState("text");
+  const [options, setOptions] = useState([]);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const addOption = (raw) => {
+    const parts = String(raw).split(",").map((x) => x.trim()).filter(Boolean);
+    if (!parts.length) return;
+    setOptions((prev) => [...prev, ...parts.filter((x, i) => !prev.some((o) => o.toLowerCase() === x.toLowerCase()) && parts.findIndex((y) => y.toLowerCase() === x.toLowerCase()) === i)]);
+    setDraft("");
+  };
+
+  const submit = async () => {
+    const name = label.trim();
+    const finalOptions = type === "dropdown" ? [...options, ...draft.split(",").map((x) => x.trim()).filter(Boolean).filter((x) => !options.some((o) => o.toLowerCase() === x.toLowerCase()))] : [];
+    if (!name) { setError("Give the column a name."); return; }
+    if ((existing || []).some((c) => String(c.label).trim().toLowerCase() === name.toLowerCase())) { setError(`A column named "${name}" already exists.`); return; }
+    if (type === "dropdown" && finalOptions.length === 0) { setError("Add at least one choice for the dropdown."); return; }
+    setBusy(true); setError("");
+    try {
+      await contractGroupsService.addColumn({ label: name, type, options: finalOptions });
+      onAdded();
+    } catch (err) {
+      setError(errMsg(err, "Failed to add the column."));
+    } finally { setBusy(false); }
+  };
+
+  const field = "w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none placeholder:text-slate-400 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100";
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm" onClick={() => !busy && onClose()}>
+      <div className="w-full max-w-md overflow-hidden rounded-3xl bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/60 px-6 py-4">
+          <div className="flex items-center gap-3">
+            <span className="rounded-xl bg-indigo-100 p-2 text-indigo-600"><Columns3 size={18} /></span>
+            <div>
+              <h3 className="text-base font-black text-slate-800">Add column</h3>
+              <p className="text-xs text-slate-500">A new column in the groups list. Each group gets its own value.</p>
+            </div>
+          </div>
+          <button onClick={onClose} disabled={busy} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"><X size={18} /></button>
+        </div>
+
+        <div className="space-y-4 px-6 py-5">
+          <div>
+            <label className="mb-1.5 block text-[11px] font-black uppercase tracking-wide text-slate-500">Column name <span className="text-rose-500">*</span></label>
+            <input autoFocus value={label} onChange={(e) => { setLabel(e.target.value); setError(""); }} onKeyDown={(e) => { if (e.key === "Enter" && type !== "dropdown") submit(); }} placeholder="e.g. Contact person" className={field} />
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-[11px] font-black uppercase tracking-wide text-slate-500">Type</label>
+            <div className="grid grid-cols-2 gap-2">
+              {COLUMN_TYPES.map((t) => (
+                <button key={t.key} type="button" onClick={() => { setType(t.key); setError(""); }}
+                  className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${type === t.key ? "border-indigo-300 bg-indigo-50 ring-2 ring-indigo-100" : "border-slate-200 hover:bg-slate-50"}`}>
+                  <t.icon size={16} className={type === t.key ? "text-indigo-600" : "text-slate-400"} />
+                  <span><span className={`block text-sm font-bold ${type === t.key ? "text-indigo-700" : "text-slate-700"}`}>{t.label}</span><span className="block text-[11px] text-slate-400">{t.hint}</span></span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {type === "dropdown" && (
+            <div>
+              <label className="mb-1.5 block text-[11px] font-black uppercase tracking-wide text-slate-500">Choices <span className="text-rose-500">*</span></label>
+              {options.length > 0 && (
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {options.map((o) => (
+                    <span key={o} className="inline-flex items-center gap-1 rounded-full border border-indigo-100 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">
+                      {o}<button type="button" onClick={() => setOptions((p) => p.filter((x) => x !== o))} className="text-indigo-400 hover:text-rose-500" aria-label={`Remove ${o}`}><X size={12} /></button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="flex gap-2">
+                <input value={draft} onChange={(e) => { setDraft(e.target.value); setError(""); }} onKeyDown={(e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addOption(draft); } }} placeholder="Type a choice and press Enter" className={field} />
+                <button type="button" onClick={() => addOption(draft)} disabled={!draft.trim()} className="shrink-0 rounded-xl border border-indigo-200 px-3.5 text-sm font-bold text-indigo-700 hover:bg-indigo-50 disabled:opacity-40">Add</button>
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-400">You can also paste several separated by commas.</p>
+            </div>
+          )}
+
+          {error && <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700">{error}</p>}
+        </div>
+
+        <div className="flex justify-end gap-3 border-t border-slate-100 px-6 py-4">
+          <button type="button" onClick={onClose} disabled={busy} className="rounded-xl px-5 py-2.5 text-sm font-bold text-slate-600 hover:bg-slate-100">Cancel</button>
+          <button type="button" onClick={submit} disabled={busy} className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white shadow-md shadow-indigo-100 hover:bg-indigo-700 disabled:opacity-60">
+            {busy ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />} Add column
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function CreateGroupModal({ onClose, onCreated }) {
   const [fields, setFields] = useState(["buyerGstin", "department", "organisation"]);
@@ -17,11 +124,35 @@ function CreateGroupModal({ onClose, onCreated }) {
   const [selected, setSelected] = useState(new Set());
   const [finding, setFinding] = useState(false);
   const [creating, setCreating] = useState(false);
+  // Contracts the person leaves out of a combination (with the reason), per combination: { [clusterIndex]: [{ guid, contractNumber, reason }] }.
+  // One put back before saving is kept in `reincluded` (with its reason) so the group's history shows both steps.
+  const [excluded, setExcluded] = useState({});
+  const [reincluded, setReincluded] = useState({});
+  const [openCl, setOpenCl] = useState({});
+  const keptOf = (cl, i) => cl.contracts.filter((c) => !(excluded[i] || []).some((x) => x.guid === c.guid));
+
+  const askReason = async (title, text) => {
+    const r = await Swal.fire({ title, text, input: "text", inputPlaceholder: "Reason (required)", showCancelButton: true, confirmButtonText: "Save", inputValidator: (v) => (String(v || "").trim() ? null : "A reason is required.") });
+    return r.isConfirmed ? String(r.value).trim() : null;
+  };
+  const excludeContract = async (i, c) => {
+    const reason = await askReason(`Leave ${c.contractNumber} out of this group?`, "It will not be added when the group is created, and it will not be suggested for this group again. You can include it again below.");
+    if (!reason) return;
+    setExcluded((p) => ({ ...p, [i]: [...(p[i] || []), { guid: c.guid, contractNumber: c.contractNumber, reason }] }));
+    setReincluded((p) => ({ ...p, [i]: (p[i] || []).filter((x) => x.guid !== c.guid) }));
+  };
+  const includeContract = async (i, x) => {
+    const reason = await askReason(`Include ${x.contractNumber} again?`, "A reason is required for putting it back.");
+    if (!reason) return;
+    setExcluded((p) => ({ ...p, [i]: (p[i] || []).filter((e) => e.guid !== x.guid) }));
+    setReincluded((p) => ({ ...p, [i]: [...(p[i] || []), { guid: x.guid, contractNumber: x.contractNumber, reason }] }));
+  };
 
   const toggleField = (k) => {
     setFields((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
     setClusters(null);
     setSelected(new Set());
+    setExcluded({}); setReincluded({}); setOpenCl({});
   };
 
   const find = async () => {
@@ -30,6 +161,7 @@ function CreateGroupModal({ onClose, onCreated }) {
       const result = await contractGroupsService.suggest(fields);
       setClusters(result);
       setSelected(new Set());
+      setExcluded({}); setReincluded({}); setOpenCl({});
     } catch (err) {
       Swal.fire("Error", errMsg(err, "Failed to find combinations."), "error");
     } finally {
@@ -50,7 +182,12 @@ function CreateGroupModal({ onClose, onCreated }) {
     try {
       for (const i of selected) {
         const cl = clusters[i];
-        await contractGroupsService.create({ matchFields: fields, matchValues: cl.matchValues, contractGuids: cl.contracts.map((c) => c.guid) });
+        const kept = keptOf(cl, i);
+        if (kept.length < 2) throw Object.assign(new Error("short"), { response: { data: { message: `"${cl.label}" has fewer than 2 contracts left after leaving some out.` } } });
+        await contractGroupsService.create({
+          matchFields: fields, matchValues: cl.matchValues, contractGuids: kept.map((c) => c.guid),
+          excluded: (excluded[i] || []).map((x) => ({ guid: x.guid, reason: x.reason })), reincluded: (reincluded[i] || []).map((x) => ({ guid: x.guid, reason: x.reason })),
+        });
         made += 1;
       }
       await Swal.fire("Created", `${made} group${made > 1 ? "s" : ""} created. Give them a name from the list (pencil icon).`, "success");
@@ -96,18 +233,47 @@ function CreateGroupModal({ onClose, onCreated }) {
               <div className="space-y-2">
                 <div className="text-xs font-bold text-slate-500 uppercase tracking-wide">{clusters.length} combination{clusters.length > 1 ? "s" : ""} found</div>
                 {clusters.map((cl, i) => (
-                  <label key={i} className={`flex items-start gap-3 p-3.5 rounded-2xl border cursor-pointer transition-colors ${selected.has(i) ? "border-indigo-300 bg-indigo-50/50" : "border-slate-200 hover:bg-slate-50"}`}>
+                  <div key={i} className={`rounded-2xl border transition-colors ${selected.has(i) ? "border-indigo-300 bg-indigo-50/50" : "border-slate-200"}`}>
+                  <label className="flex items-start gap-3 p-3.5 cursor-pointer">
                     <input type="checkbox" className="mt-1 w-4 h-4" checked={selected.has(i)} onChange={() => toggleCluster(i)} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="text-sm font-black text-slate-800 truncate">{cl.label}</span>
-                        <span className="text-[11px] font-bold text-indigo-600 bg-indigo-50 border border-indigo-100 rounded-full px-2 py-0.5 shrink-0">{cl.contracts.length} contracts</span>
+                        <span className="text-[11px] font-bold text-indigo-600 bg-indigo-50 border border-indigo-100 rounded-full px-2 py-0.5 shrink-0">{keptOf(cl, i).length} contracts{(excluded[i] || []).length ? ` (${(excluded[i] || []).length} left out)` : ""}</span>
                       </div>
                       <div className="text-[11px] text-slate-400 mt-1 break-words">
                         {MATCH_FIELD_OPTIONS.filter((f) => cl.sample[f.key]).map((f) => `${f.label}: ${cl.sample[f.key]}`).join("  ·  ")}
                       </div>
                     </div>
                   </label>
+                  <div className="px-3.5 pb-3 -mt-1">
+                    <button type="button" onClick={() => setOpenCl((p) => ({ ...p, [i]: !p[i] }))} className="text-[11px] font-bold text-indigo-600 hover:underline">{openCl[i] ? "Hide contracts" : "See contracts / leave some out"}</button>
+                    {openCl[i] && (
+                      <ul className="mt-2 space-y-1">
+                        {keptOf(cl, i).map((c) => (
+                          <li key={c.guid} className="flex items-center justify-between gap-2 rounded-lg bg-white px-3 py-1.5 text-xs border border-slate-100">
+                            <span className="min-w-0 truncate"><b className="text-slate-800">{c.contractNumber}</b>{c.generatedDate ? <span className="text-slate-400"> &middot; {String(c.generatedDate).slice(0, 10)}</span> : null}</span>
+                            <button type="button" onClick={() => excludeContract(i, c)} className="shrink-0 rounded-md border border-rose-200 px-2 py-0.5 text-[11px] font-bold text-rose-600 hover:bg-rose-50">Leave out</button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {(excluded[i] || []).length > 0 && (
+                      <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5">
+                        <p className="text-[11px] font-black uppercase tracking-wide text-amber-800">You left out {(excluded[i] || []).length} contract{(excluded[i] || []).length > 1 ? "s" : ""}</p>
+                        <ul className="mt-1.5 space-y-1">
+                          {(excluded[i] || []).map((x) => (
+                            <li key={x.guid} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <span className="min-w-0"><b className="text-amber-900">{x.contractNumber}</b> <span className="text-amber-800/80">&mdash; {x.reason}</span></span>
+                              <button type="button" onClick={() => includeContract(i, x)} className="shrink-0 rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50">Include again</button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {keptOf(cl, i).length < 2 && <p className="mt-1.5 text-[11px] font-bold text-rose-600">Fewer than 2 contracts left: this combination cannot become a group.</p>}
+                  </div>
+                  </div>
                 ))}
               </div>
             )
@@ -138,11 +304,20 @@ export default function ContractGroups() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [showCreate, setShowCreate] = useState(false);
+  const [showAddColumn, setShowAddColumn] = useState(false);
+  const [showMerge, setShowMerge] = useState(false);
   const [editingGuid, setEditingGuid] = useState(null);
   const [draft, setDraft] = useState({ name: "", customValues: {} });
   const [saving, setSaving] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
+
+  // a group made by hand: only a name; its lines are typed in or imported from Excel on the group's page
+  const createEmpty = async () => {
+    const r = await Swal.fire({ title: "New empty group", input: "text", inputLabel: "Group name", inputPlaceholder: "e.g. Buyer name - tender", html: "<div style='font-size:12px;color:#64748b'>No contracts are picked. Open the group and use <b>Import</b> (Excel) or add lines there. The contracts do not have to be on the portal.</div>", showCancelButton: true, confirmButtonText: "Create", inputValidator: (v) => (!String(v || "").trim() ? "Enter a name" : undefined) });
+    if (!r.isConfirmed) return;
+    try { const res = await contractGroupsService.create({ empty: true, name: r.value }); await load(); router.push(`/contracts/groups/${res.guid}`); } catch (err) { Swal.fire("Error", errMsg(err, "Failed to create the group."), "error"); }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -205,23 +380,7 @@ export default function ContractGroups() {
     try { await contractGroupsService.remove(g.guid); await load(); } catch (err) { Swal.fire("Error", errMsg(err, "Failed to delete."), "error"); }
   };
 
-  const addColumn = async () => {
-    const res = await Swal.fire({
-      title: "Add column",
-      html:
-        '<input id="cg-label" class="swal2-input" placeholder="Column name">' +
-        '<select id="cg-type" class="swal2-select"><option value="text">Text</option><option value="number">Number</option><option value="date">Date</option><option value="dropdown">Dropdown</option></select>' +
-        '<input id="cg-options" class="swal2-input" placeholder="Dropdown options, comma separated">',
-      showCancelButton: true, confirmButtonText: "Add",
-      preConfirm: () => ({
-        label: document.getElementById("cg-label").value,
-        type: document.getElementById("cg-type").value,
-        options: document.getElementById("cg-options").value.split(",").map((s) => s.trim()).filter(Boolean),
-      }),
-    });
-    if (!res.isConfirmed) return;
-    try { await contractGroupsService.addColumn(res.value); await load(); } catch (err) { Swal.fire("Error", errMsg(err, "Failed to add column."), "error"); }
-  };
+  const addColumn = () => setShowAddColumn(true);
 
   const deleteColumn = async (col) => {
     const ok = await Swal.fire({ title: `Remove "${col.label}" column?`, icon: "warning", showCancelButton: true, confirmButtonText: "Remove" });
@@ -259,8 +418,10 @@ export default function ContractGroups() {
           </div>
         </div>
         <div className="flex gap-2 flex-wrap items-center">
-          <button onClick={addColumn} className="bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2"><Columns3 size={16} /> Add column</button>
-          <button onClick={() => setShowCreate(true)} className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-md shadow-indigo-100"><Plus size={16} /> Create group</button>
+          {canGroup("allow_group_edit") && <button onClick={addColumn} className="bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2"><Columns3 size={16} /> Add column</button>}
+          {canViewOthersApi && canGroup("allow_group_merge") && <button onClick={() => setShowMerge(true)} className="bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2"><Merge size={16} /> Merge same-buyer groups</button>}
+          {canGroup("allow_group_create") && <button onClick={() => setShowCreate(true)} className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-md shadow-indigo-100"><Plus size={16} /> Create group</button>}
+          {canGroup("allow_group_create") && <button onClick={createEmpty} className="bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 px-4 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2" title="Make a group by hand (no combination); fill it later by typing lines or importing an Excel file into it"><Plus size={16} /> Empty group</button>}
         </div>
       </div>
 
@@ -274,7 +435,7 @@ export default function ContractGroups() {
           title={canViewOthers ? "Which company's groups to show" : "You only have access to your own company"}
           className="border border-slate-200 bg-slate-50 px-3 py-2 rounded-xl text-sm font-semibold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-200 min-w-[260px] disabled:opacity-60"
         >
-          <option value="">This company (current)</option>
+          <option value="">Groups with this company (current)</option>
           {canViewOthers && <option value="all">All companies</option>}
           {canViewOthers && (availableCompanies || []).map((c) => <option key={c.guid} value={c.guid}>{c.name}</option>)}
         </select>
@@ -285,10 +446,11 @@ export default function ContractGroups() {
             templatePath="/contract-groups/template"
             importPath="/contract-groups/import"
             onImported={load}
+            canExport={canGroup("allow_group_export")} canImport={canGroup("allow_group_create")}
           />
         </div>
         <span className="text-xs text-slate-400 w-full">
-          {viewCompany === "all" ? "Showing groups of every company" : viewCompany ? "Showing another company's groups (Create group still uses your current company)" : "Showing the company selected in the top bar"}
+          {viewCompany === "all" ? "Showing every group. A group holds the same buyer's contracts from all companies." : viewCompany ? "Showing the groups that include this company's contracts." : "Showing the groups that include the company selected in the top bar."}
         </span>
       </div>
 
@@ -308,7 +470,7 @@ export default function ContractGroups() {
               {columns.map((c) => (
                 <th key={c.guid} className="p-3">
                   <span className="inline-flex items-center gap-1">{c.label}
-                    <button onClick={() => deleteColumn(c)} title="Remove column" className="text-slate-300 hover:text-rose-500"><X size={12} /></button>
+                    {canGroup("allow_group_edit") && <button onClick={() => deleteColumn(c)} title="Remove column" className="text-slate-300 hover:text-rose-500"><X size={12} /></button>}
                   </span>
                 </th>
               ))}
@@ -336,7 +498,7 @@ export default function ContractGroups() {
                         <button onClick={() => setEditingGuid(null)} className="p-1.5 text-slate-400 hover:bg-slate-100 rounded-lg" title="Cancel"><X size={15} /></button>
                       </div>
                     ) : (
-                      <button onClick={() => startEdit(g)} className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg" title="Edit"><Pencil size={15} /></button>
+                      canGroup("allow_group_edit") ? <button onClick={() => startEdit(g)} className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg" title="Edit"><Pencil size={15} /></button> : null
                     )}
                   </td>
                   <td className="p-3">
@@ -358,7 +520,7 @@ export default function ContractGroups() {
                   ))}
                   <td className="p-3" onClick={(e) => e.stopPropagation()}>
                     <div className="flex items-center justify-end">
-                      <button onClick={() => deleteGroup(g)} className="p-1.5 text-slate-300 hover:text-rose-600 hover:bg-rose-50 rounded-lg" title="Delete group"><Trash2 size={15} /></button>
+                      {canGroup("allow_group_delete") && !g.hasPaid && <button onClick={() => deleteGroup(g)} className="p-1.5 text-slate-300 hover:text-rose-600 hover:bg-rose-50 rounded-lg" title="Delete group"><Trash2 size={15} /></button>}
                     </div>
                   </td>
                 </tr>
@@ -371,6 +533,8 @@ export default function ContractGroups() {
         )}
       </div>
 
+      {showMerge && <MergeGroupsModal onClose={() => setShowMerge(false)} onMerged={load} />}
+      {showAddColumn && <AddColumnModal existing={columns} onClose={() => setShowAddColumn(false)} onAdded={() => { setShowAddColumn(false); load(); }} />}
       {showCreate && <CreateGroupModal onClose={() => setShowCreate(false)} onCreated={() => { setShowCreate(false); load(); }} />}
     </div>
   );

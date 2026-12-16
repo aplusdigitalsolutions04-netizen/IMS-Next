@@ -4,6 +4,7 @@ import { authenticateRequest, ApiError, isSuperUser } from "@/lib/auth";
 import { authorizeWarranty } from "@/lib/warrantyAuth";
 import { normalizeRole } from "@/lib/helpers";
 import { sendWarrantyEmail } from "@/lib/mailer";
+import { getMailTask, describeTask, markTaskSent } from "@/lib/orderMailTasks";
 import { resolveEmailAttachments } from "@/lib/orderEmailDocuments";
 import { saveBufferToDrive } from "@/lib/upload";
 import sanitizeHtml from "sanitize-html";
@@ -23,7 +24,12 @@ export const POST = withErrorHandling(async (request) => {
     authorizeWarranty(user, "POST");
   }
 
-  const { to, cc, bcc, subject, body: emailBody, bodyHtml: rawBodyHtml, attachments, accountGuid, purpose, orderGuid } = body;
+  const { to, cc, bcc, subject, body: emailBody, bodyHtml: rawBodyHtml, attachments, accountGuid, purpose, orderGuid, mailTaskGuid, confirmResend, inReplyTo: rawInReplyTo, references: rawReferences } = body;
+  // A reply written in the app carries the Message-ID of the mail it answers (and the chain before it) so the mail
+  // shows up in the same conversation. Only well-formed <id> tokens are accepted.
+  const msgIds = (v) => (String(v || "").match(/<[^<>\s]{1,300}>/g) || []).slice(-20);
+  const inReplyTo = msgIds(rawInReplyTo)[0] || undefined;
+  const references = inReplyTo ? [...new Set([...msgIds(rawReferences), inReplyTo])].join(" ") : undefined;
   // The body comes from the rich-text editor: keep the formatting (bold, lists, links, images, colours...) but drop
   // anything that could run script.
   const bodyHtml = rawBodyHtml
@@ -65,15 +71,31 @@ export const POST = withErrorHandling(async (request) => {
   const bccList = splitList(bcc);
   if (!bccList.every(validEmail)) throw new ApiError(400, "Invalid BCC email address");
 
+  // A mail that comes from a mail task (client tracking / brand warranty): it cannot go while something it needs is
+  // missing, and one that was already sent needs a confirmation to go again.
+  let mailTask = null;
+  if (mailTaskGuid) {
+    mailTask = await getMailTask(user.companyId, mailTaskGuid);
+    if (!mailTask || mailTask.orderGuid !== orderGuid) throw new ApiError(404, "Mail task not found");
+    if (mailTask.status === "Sent" && !confirmResend) throw new ApiError(409, "This mail was already sent for this order. Confirm to send it again.");
+    const { blockers } = await describeTask(user.companyId, mailTask);
+    if (blockers.length) throw new ApiError(400, blockers.join(" "));
+  }
+
   try {
     // `purpose` comes from whichever template the user picked in the compose
     // flow — that decides which connected email account the send resolves
     // to (falls back to "warranty" for older callers that don't send it).
     const resolvedAttachments = await resolveEmailAttachments(attachments, { orderGuid, companyGuid: user.companyId });
-    await sendWarrantyEmail({ companyGuid: user.companyId, purpose: purpose || "warranty", accountGuid, to: toList.join(", "), cc: ccList.join(", "), bcc: bccList.join(", "), subject, body: emailBody, bodyHtml, attachments: resolvedAttachments, orderGuid });
+    await sendWarrantyEmail({ companyGuid: user.companyId, purpose: purpose || "warranty", accountGuid, to: toList.join(", "), cc: ccList.join(", "), bcc: bccList.join(", "), subject, body: emailBody, bodyHtml, attachments: resolvedAttachments, orderGuid, inReplyTo, references });
   } catch (err) {
     console.error("[warranty] POST /send-email:", err);
     throw new ApiError(500, err.message || "Failed to send email");
+  }
+
+  if (mailTask) {
+    try { await markTaskSent({ companyGuid: user.companyId, taskGuid: mailTask.guid, orderGuid, actor: user.username || user.fullName, to: toList.join(", ") }); }
+    catch (err) { console.error("[send-email] could not mark the mail task as sent:", err.message); }
   }
 
   // Files the sender added by hand in the compose window are also kept in ONE common Drive folder

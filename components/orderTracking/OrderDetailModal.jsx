@@ -1,9 +1,11 @@
 "use client";
 // Order detail modal extracted from OrderTracking.jsx — markup and behavior unchanged.
+import { parseReports } from "@/lib/installationReports";
 import React from "react";
+import ChallanModal from "@/components/dispatch/ChallanModal";
 import {
   AlertCircle, ArrowLeft, Ban, Box, Building, Calendar, Check, CheckCircle, CheckSquare,
-  ClipboardList, Edit3, ExternalLink, Eye, FileText, Hash, Loader2, Mail, Package, PauseCircle, Phone, Plus, RefreshCw,
+  ClipboardList, Edit3, ExternalLink, Eye, FileText, Folder, Hash, Loader2, Mail, Package, PauseCircle, Phone, Plus, RefreshCw,
   RotateCcw, Save, Send, Trash2, Truck, UploadCloud, User, Wrench, X, Zap,
 } from "lucide-react";
 import api from "@/lib/client/apiClient";
@@ -17,11 +19,11 @@ import {
 import { StatusBadge, StatusTimeline } from "./parts";
 import PincodeCheckWidget from "./PincodeCheckWidget";
 import EmailComposeTab from "./EmailComposeTab";
+import AddItemPanel from "./AddItemPanel";
+import SerialSearchPick from "./SerialSearchPick";
+import IndiaPostTrackingTab from "./IndiaPostTrackingTab";
+import { useBrandWarranty } from "@/lib/client/brandWarranty";
 
-function openHpWarrantyBridge(serial) {
-  const url = `https://support.hp.com/in-en/checkwarranty?serialnumber=${encodeURIComponent(serial)}`;
-  window.open(url, "_blank", "noopener,noreferrer");
-}
 
 // Single document tile used throughout the Documents tab — either shows a
 // "View" button once `filename` is set, or a custom `action` button (e.g.
@@ -142,12 +144,45 @@ function DarkDocSlot({ label, filename, onView, onReplace, canReplace, viewClass
   );
 }
 
+const INSTALL_STATUSES = ["Pending", "Scheduled", "In Progress", "Completed", "Cancelled"];
+const INSTALL_STATUS_STYLE = {
+  Pending: "bg-amber-500 text-white", Scheduled: "bg-sky-600 text-white", "In Progress": "bg-indigo-600 text-white",
+  Completed: "bg-emerald-600 text-white", Cancelled: "bg-slate-600 text-white",
+};
+// one line of what is known about the order's installation (the same record as the Installation page); pressing Yes opens the form to change it
+function installationSummary(batch) {
+  const i = batch?.items?.[0] || {};
+  const bits = [];
+  if (i.installationStatus) bits.push(i.installationStatus);
+  if (i.technicianName) bits.push(`Technician: ${i.technicianName}${i.technicianContact ? ` (${i.technicianContact})` : ""}`);
+  else bits.push("No technician yet");
+  if (i.scheduledDate) { const d = new Date(i.scheduledDate); if (!Number.isNaN(d.getTime())) bits.push(`Scheduled ${d.toLocaleDateString("en-IN")}`); }
+  if (Number(i.installationCharges) > 0) bits.push(`₹${Number(i.installationCharges).toLocaleString("en-IN")}${Number(i.installationIncluded) ? " included" : " excluded"}`);
+  return `Yes - ${bits.join(" · ")}. Press Yes to change.`;
+}
+
+// Installation status of the order, changed right from the order details (same field as on the Installation page).
+function InstallationStatusPicker({ status, disabled, onPick }) {
+  const current = status || "Pending";
+  return (
+    <div className="rounded-lg border border-indigo-200 bg-white p-3">
+      <div className="text-[10px] font-black uppercase tracking-widest text-slate-400 mb-2 flex items-center gap-1.5"><Wrench size={11} /> Installation status</div>
+      <div className="flex flex-wrap gap-1.5">
+        {INSTALL_STATUSES.map((st) => (
+          <button key={st} type="button" disabled={disabled || st === current} onClick={() => onPick(st)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition disabled:cursor-default ${st === current ? `${INSTALL_STATUS_STYLE[st]} border-transparent shadow-sm` : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"}`}>{st}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function OrderDetailModal({
   activeTab, canEditOrder, canEditPayment, cancellationReason, closeModal,
   currentUser, editFormData, editItems, extraDocCustomLabel, extraDocFile,
   extraDocInputRef, extraDocType, handleDeleteExtraDoc, handleRemoveSerial,
   handleReplaceExtraDoc, handleReplaceStandardDoc, handleReplaceSerial, handleRestoreBatch, handleSaveEdits,
-  handleSavePaymentEdit, handleSaveItemWarrantyDate, handleToggleInstallation, onRequestInstallation, handleToggleGemUpload, handleUpdateStatus,
+  handleSavePaymentEdit, handleReversePayment, handleSaveItemWarrantyDate, handleToggleInstallation, onRequestInstallation, handleToggleGemUpload, handleUpdateStatus, handleUpdateInstallationStatus, handleUploadExtraDocs,
   handleUploadExtraDoc, handleViewDocument, isAdmin, isEditMode, isEditingPayment,
   isSupervisor, isUpdating, localSerials, localModels, modalDetailTab, newStatus, paymentEditForm, showToast,
   replaceWithSerialId, replacingItemId, restoringBatchKey, returns,
@@ -157,13 +192,27 @@ export default function OrderDetailModal({
   setPaymentEditForm, setReplaceWithSerialId, setReplacingItemId,
   setTrackingId, trackingId, uploadingContract, uploadingInvoice, uploadingExtraDoc,
   isAddingSerial, setIsAddingSerial, newSerialToAdd, setNewSerialToAdd,
-  newItemSellingPrice, setNewItemSellingPrice, handleAddSerial,
+  newItemSellingPrice, setNewItemSellingPrice, handleAddSerial, handleAddNonSerialItem,
 }) {
+  // where each brand's warranty can be checked online (Settings > Master > Brand Warranty)
+  const brandWarranty = useBrandWarranty();
   // Full-page view: start at the top whenever an order is opened.
   const pageTopRef = React.useRef(null);
   React.useEffect(() => { pageTopRef.current?.scrollIntoView({ block: "start" }); }, []);
 
   const [serialScanInput, setSerialScanInput] = React.useState("");
+  // Additional documents: several rows (name + file), added with the + button; a ZIP is allowed.
+  const docRowId = React.useRef(1);
+  const [docRows, setDocRows] = React.useState([{ id: 1, name: "", file: null }]);
+  const addDocRow = (file = null) => { docRowId.current += 1; setDocRows((rows) => [...rows, { id: docRowId.current, name: file ? file.name.replace(/\.[^.]+$/, "") : "", file }]); };
+  const setDocRow = (id, patch) => setDocRows((rows) => rows.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  const removeDocRow = (id) => setDocRows((rows) => (rows.length > 1 ? rows.filter((r) => r.id !== id) : [{ id, name: "", file: null }]));
+  // Upload kind: asked every time - "single" (named documents, one by one) or "folder" (many files kept together under one folder name).
+  const [uploadKind, setUploadKind] = React.useState(null);
+  const [folderName, setFolderName] = React.useState("");
+  const [folderFiles, setFolderFiles] = React.useState([]);
+  const [openFolder, setOpenFolder] = React.useState(null); // the folder whose files are shown below the tiles
+  const resetUploadForm = () => { setUploadKind(null); setFolderName(""); setFolderFiles([]); setDocRows([{ id: docRowId.current + 1, name: "", file: null }]); };
   const [scanMatchedModel, setScanMatchedModel] = React.useState("");
   const [scanError, setScanError] = React.useState("");
 
@@ -175,6 +224,7 @@ export default function OrderDetailModal({
   const [bulkWarrantyDate, setBulkWarrantyDate] = React.useState(null);
 
   const [gatepassLoading, setGatepassLoading] = React.useState(false);
+  const [challanOrderGuid, setChallanOrderGuid] = React.useState(null); // opens the Challan editor/preview
   const [savingContract, setSavingContract] = React.useState(false);
   const [confirmReplaceContractGuid, setConfirmReplaceContractGuid] = React.useState(null);
 
@@ -329,6 +379,8 @@ export default function OrderDetailModal({
     }
   };
 
+  const [isAddingItem, setIsAddingItem] = React.useState(false);
+
   // Reset the scan box whenever the Add Serial panel is opened/closed (manually or after a successful add)
   React.useEffect(() => {
     if (!isAddingSerial) {
@@ -366,6 +418,7 @@ export default function OrderDetailModal({
 
   return (
     <>
+        {challanOrderGuid && <ChallanModal orderGuid={challanOrderGuid} orderLabel={selectedBatch?.items?.[0]?.orderid || selectedBatch?.items?.[0]?.customerName || ""} onClose={() => setChallanOrderGuid(null)} />}
         <div ref={pageTopRef} className="w-full">
           <div className="w-full mb-2 flex items-center">
             <button onClick={closeModal} className="flex items-center gap-2 text-sm font-semibold text-slate-500 hover:text-slate-900 transition-colors">
@@ -637,6 +690,17 @@ export default function OrderDetailModal({
                                 onChange={(e) => setEditFormData({ ...editFormData, gstNumber: e.target.value })}
                               />
                             </div>
+                            <div className="md:col-span-2 xl:col-span-3">
+                              <label className="text-[10px] font-semibold text-slate-600 block mb-1">Order Remarks</label>
+                              <textarea
+                                rows={2}
+                                maxLength={2000}
+                                placeholder="Any note for this order..."
+                                className="w-full border border-slate-200 bg-white p-2 rounded-lg text-xs focus:ring-2 focus:ring-amber-500 outline-none resize-none"
+                                value={editFormData.remarks || ""}
+                                onChange={(e) => setEditFormData({ ...editFormData, remarks: e.target.value })}
+                              />
+                            </div>
                           </div>
 
                           {(selectedBatch.firmName === "Amazon" || selectedBatch.firmName === "Flipkart") && (
@@ -739,35 +803,46 @@ export default function OrderDetailModal({
                               <span className="text-[10px] bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded">{editItems.length} items</span>
                               {(isAdmin || isSupervisor) && !isCancelledOrder && (
                                 <button
-                                  onClick={() => setIsAddingSerial(v => !v)}
+                                  onClick={() => { setIsAddingSerial(v => !v); setIsAddingItem(false); }}
                                   className="text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-600 px-2 py-0.5 rounded border border-emerald-200 flex items-center gap-1 transition-colors"
                                   title="Add Serial to Order"
                                 >
                                   <Plus size={9} /> Add Serial
                                 </button>
                               )}
+                              {(isAdmin || isSupervisor) && !isCancelledOrder && handleAddNonSerialItem && (
+                                <button
+                                  onClick={() => { setIsAddingItem(v => !v); setIsAddingSerial(false); }}
+                                  className="text-[10px] font-bold bg-sky-50 hover:bg-sky-100 text-sky-600 px-2 py-0.5 rounded border border-sky-200 flex items-center gap-1 transition-colors"
+                                  title="Add an item without serial numbers (stationery, cables...)"
+                                >
+                                  <Plus size={9} /> Add Item
+                                </button>
+                              )}
                             </div>
                           </div>
+                          {isAddingItem && handleAddNonSerialItem && (
+                            <AddItemPanel busy={isUpdating} onAdd={handleAddNonSerialItem} onClose={() => setIsAddingItem(false)} />
+                          )}
                           {isAddingSerial && (
                             <div className="bg-emerald-50/60 border-b border-emerald-200 px-3 py-2.5 flex flex-wrap items-start gap-2">
                               <div className="flex-1 min-w-[200px]">
-                                <input
-                                  type="text"
-                                  autoFocus
-                                  placeholder="Scan or type serial no. to add"
-                                  className="w-full border border-slate-300 rounded-md p-1.5 text-[11px] font-mono outline-none focus:ring-2 focus:ring-emerald-500"
-                                  value={serialScanInput}
-                                  onChange={(e) => {
-                                    setSerialScanInput(e.target.value);
-                                    tryMatchSerialForAdd(e.target.value, { showErrorIfMissing: false });
+                                <SerialSearchPick
+                                  serials={localSerials}
+                                  models={localModels}
+                                  text={serialScanInput}
+                                  placeholder="Scan, type or search serial no. / model"
+                                  onText={(v) => { setSerialScanInput(v); tryMatchSerialForAdd(v, { showErrorIfMissing: false }); }}
+                                  onEnter={(v) => tryMatchSerialForAdd(v, { showErrorIfMissing: true })}
+                                  onBlurValue={(v) => tryMatchSerialForAdd(v, { showErrorIfMissing: true })}
+                                  onPick={(matched) => {
+                                    setNewSerialToAdd(String(matched.guid || matched.id));
+                                    setSerialScanInput(matched.value || matched.serialNumber || "");
+                                    const matchedModel = localModels?.find(m => String(m.id || m.guid) === String(matched.modelGuid || matched.modelId));
+                                    setScanMatchedModel(matchedModel?.name || "Unknown Model");
+                                    setScanError("");
                                   }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      e.preventDefault();
-                                      tryMatchSerialForAdd(e.target.value, { showErrorIfMissing: true });
-                                    }
-                                  }}
-                                  onBlur={(e) => tryMatchSerialForAdd(e.target.value, { showErrorIfMissing: true })}
+                                  onClear={() => { setNewSerialToAdd(""); setSerialScanInput(""); setScanMatchedModel(""); setScanError(""); }}
                                 />
                                 {scanMatchedModel && (
                                   <p className="text-[10px] text-emerald-700 font-bold mt-0.5">✓ Model: {scanMatchedModel}</p>
@@ -776,37 +851,6 @@ export default function OrderDetailModal({
                                   <p className="text-[10px] text-red-600 font-bold mt-0.5">{scanError}</p>
                                 )}
                               </div>
-                              <span className="text-[10px] font-bold text-slate-400 self-center">OR</span>
-                              <select
-                                className="flex-1 min-w-[160px] border border-slate-300 rounded-md p-1.5 text-[11px] outline-none focus:ring-2 focus:ring-emerald-500"
-                                value={newSerialToAdd}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setNewSerialToAdd(val);
-                                  const matched = localSerials.find(s => String(s.guid || s.id) === val);
-                                  if (matched) {
-                                    setSerialScanInput(matched.value || matched.serialNumber || "");
-                                    const matchedModel = localModels?.find(m => String(m.id || m.guid) === String(matched.modelGuid || matched.modelId));
-                                    setScanMatchedModel(matchedModel?.name || "Unknown Model");
-                                    setScanError("");
-                                  } else {
-                                    setSerialScanInput("");
-                                    setScanMatchedModel("");
-                                  }
-                                }}
-                              >
-                                <option value="">Select Serial to Add...</option>
-                                {localSerials
-                                  .filter(s => (s.status || "").trim().toLowerCase() === "available")
-                                  .map(s => {
-                                    const model = localModels?.find(m => String(m.id || m.guid) === String(s.modelGuid || s.modelId));
-                                    return (
-                                      <option key={s.id || s.guid} value={s.guid || s.id}>
-                                        {(s.value || s.serialNumber)} {model?.name ? `— ${model.name}` : ""}
-                                      </option>
-                                    );
-                                  })}
-                              </select>
                               <input
                                 type="number"
                                 placeholder="Selling Price"
@@ -840,7 +884,7 @@ export default function OrderDetailModal({
                                   <th className="px-3 py-2 text-[10px] text-slate-500 font-bold uppercase">Serial No. / Qty</th>
                                   <th className="px-3 py-2 text-[10px] text-slate-500 font-bold uppercase">Care Pack</th>
                                   <th className="px-3 py-2 text-[10px] text-slate-500 font-bold uppercase text-right">Price (₹)</th>
-                                  <th className="px-3 py-2 text-[10px] text-slate-500 font-bold uppercase">Remarks</th>
+                                  <th className="px-3 py-2 text-[10px] text-slate-500 font-bold uppercase" title="The note of this item (not the order remarks)">Item Remarks</th>
                                   <th className="px-3 py-2 text-[10px] text-slate-500 font-bold uppercase text-center">Action</th>
                                 </tr>
                               </thead>
@@ -1070,6 +1114,9 @@ export default function OrderDetailModal({
                             { id: "documents", label: "Documents", Icon: FileText },
                             { id: "actions", label: "Actions", Icon: Zap },
                             { id: "email", label: "Email", Icon: Mail },
+                            // Read-only India Post details (tracking, label); shipments are created from the Dispatch tab.
+                            ...(/india\s*post|speed\s*post/i.test(selectedBatch?.items?.[0]?.courierPartner || "") && selectedBatch?.items?.[0]?.trackingId
+                              ? [{ id: "indiapost", label: "India Post", Icon: Truck }] : []),
                           ].map(tab => (
                             <button
                               key={tab.id}
@@ -1105,6 +1152,9 @@ export default function OrderDetailModal({
                                   ...(selectedBatch.invoiceDate ? [{ label: "Invoice Date", value: safeFormatDate(selectedBatch.invoiceDate) || selectedBatch.invoiceDate }] : []),
                                   { label: "Warranty", value: selectedBatch.warranty || "N/A" },
                                   ...(selectedBatch.warrantyStartDate ? [{ label: "Warranty Start Date", value: safeFormatDate(selectedBatch.warrantyStartDate) }] : []),
+                                  ...(selectedBatch.orderRemarks ? [{ label: "Order Remarks", value: selectedBatch.orderRemarks, break: true, fullWidth: true }] : []),
+                                  ...(selectedBatch.billingRemarks ? [{ label: "Billing Remarks", value: selectedBatch.billingRemarks, break: true, fullWidth: true }] : []),
+                                  ...(selectedBatch.dispatchRemarks ? [{ label: "Dispatch Remarks", value: selectedBatch.dispatchRemarks, break: true, fullWidth: true }] : []),
                                   ...(currentUser?.role === "Admin" ? [
                                     { label: "Dispatched By", value: selectedBatch.dispatchedBy || "Unknown" },
                                     ...(isCancelledOrder ? [{ label: "Cancelled By", value: selectedBatch.cancelledBy || "Unknown" }] : [])
@@ -1178,22 +1228,22 @@ export default function OrderDetailModal({
                               )}
                               {(() => {
                                 const hpSerials = (selectedBatch.displayItems || [])
-                                  .map(item => getItemSerial(item))
-                                  .filter(s => s && s !== "N/A");
+                                  .map(item => ({ serial: getItemSerial(item), brand: item.companyName }))
+                                  .filter(x => x.serial && x.serial !== "N/A" && brandWarranty.ruleFor(x.brand));
                                 if (hpSerials.length < 2) return null;
                                 return (
                                   <button
                                     onClick={() => {
-                                      hpSerials.forEach((serial, i) => {
+                                      hpSerials.forEach((x, i) => {
                                         setTimeout(() => {
-                                          openHpWarrantyBridge(serial);
+                                          brandWarranty.open(x.brand, x.serial);
                                         }, i * 500);
                                       });
                                     }}
                                     className="flex items-center gap-1 text-[10px] font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2 py-0.5 rounded transition-colors cursor-pointer"
-                                    title={`Check HP Warranty for all ${hpSerials.length} serial numbers`}
+                                    title={`Check the warranty of all ${hpSerials.length} serial numbers`}
                                   >
-                                    <ExternalLink size={9} /> Check All HP ({hpSerials.length})
+                                    <ExternalLink size={9} /> Check all warranty ({hpSerials.length})
                                   </button>
                                 );
                               })()}
@@ -1245,13 +1295,13 @@ export default function OrderDetailModal({
                                         <span className={`font-mono ${returned ? "text-red-600" : replaced ? "text-indigo-600" : "text-slate-600"}`}>
                                           {itemSerial || "N/A"}
                                         </span>
-                                        {itemSerial && itemSerial !== "N/A" && (
+                                        {itemSerial && itemSerial !== "N/A" && brandWarranty.ruleFor(item.companyName) && (
                                           <button
-                                            onClick={() => openHpWarrantyBridge(itemSerial)}
+                                            onClick={() => brandWarranty.open(item.companyName, itemSerial)}
                                             className="mt-0.5 flex items-center gap-0.5 w-fit text-[9px] font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-1.5 py-0.5 rounded transition-colors cursor-pointer"
-                                            title={`Check HP Warranty for ${itemSerial}`}
+                                            title={`Check ${item.companyName} warranty for ${itemSerial}`}
                                           >
-                                            <ExternalLink size={8} /> HP Warranty
+                                            <ExternalLink size={8} /> {item.companyName} Warranty
                                           </button>
                                         )}
                                         {replaced && (
@@ -1328,7 +1378,7 @@ export default function OrderDetailModal({
                                     number and just sit there duplicated in the middle of the table. */}
                                 {f.totalValue !== f.netValue && (
                                 <tr className="bg-slate-50 border-t border-slate-200">
-                                  <td colSpan="5" className="px-3 py-2 text-right text-slate-500 font-medium text-[10px] uppercase">
+                                  <td colSpan="6" className="px-3 py-2 text-right text-slate-500 font-medium text-[10px] uppercase">
                                     Total Batch Value ({f.totalCount} items)
                                   </td>
                                   <td className={`px-3 py-2 text-right font-bold text-xs ${isCancelledOrder ? "text-red-400 line-through" : "text-slate-800"}`}>
@@ -1338,7 +1388,7 @@ export default function OrderDetailModal({
                                 )}
                                 {f.returnedValue > 0 && !isCancelledOrder && activeTab === "active" && (
                                   <tr className="bg-red-50 border-t border-red-100">
-                                    <td colSpan="5" className="px-3 py-2 text-right text-red-600 font-medium text-[10px] uppercase flex items-center justify-end gap-1">
+                                    <td colSpan="6" className="px-3 py-2 text-right text-red-600 font-medium text-[10px] uppercase flex items-center justify-end gap-1">
                                       <RotateCcw size={9} /> Less: Returns ({f.returnedCount} item{f.returnedCount > 1 ? "s" : ""})
                                     </td>
                                     <td className="px-3 py-2 text-right font-bold text-red-600 text-xs">
@@ -1348,7 +1398,7 @@ export default function OrderDetailModal({
                                 )}
                                 {!isCancelledOrder && (
                                   <tr className={`border-t-2 ${(f.returnedCount > 0 && activeTab === "active") ? "bg-amber-50 border-amber-200" : isOnHoldOrder ? "bg-yellow-50 border-yellow-200" : "bg-indigo-50 border-indigo-200"}`}>
-                                    <td colSpan="5" className={`px-3 py-2.5 text-right font-bold uppercase text-[10px] ${(f.returnedCount > 0 && activeTab === "active") ? "text-amber-700" : isOnHoldOrder ? "text-yellow-700" : "text-indigo-700"}`}>
+                                    <td colSpan="6" className={`px-3 py-2.5 text-right font-bold uppercase text-[10px] ${(f.returnedCount > 0 && activeTab === "active") ? "text-amber-700" : isOnHoldOrder ? "text-yellow-700" : "text-indigo-700"}`}>
                                       {(f.returnedCount > 0 && activeTab === "active") ? "Net Billing Value (After Returns)" : isOnHoldOrder ? "Pending Value (On Hold)" : "Final Billing Value"}
                                     </td>
                                     <td className={`px-3 py-2.5 text-right font-bold text-sm ${(f.returnedCount > 0 && activeTab === "active") ? "text-amber-700" : isOnHoldOrder ? "text-yellow-700" : "text-indigo-700"}`}>
@@ -1358,7 +1408,7 @@ export default function OrderDetailModal({
                                 )}
                                 {isCancelledOrder && (
                                   <tr className="border-t-2 bg-red-50 border-red-200">
-                                    <td colSpan="5" className="px-3 py-2.5 text-right font-bold uppercase text-[10px] text-red-700">
+                                    <td colSpan="6" className="px-3 py-2.5 text-right font-bold uppercase text-[10px] text-red-700">
                                       Order Cancelled — No Billing
                                     </td>
                                     <td className="px-3 py-2.5 text-right font-bold text-sm text-red-700">₹0</td>
@@ -1482,6 +1532,11 @@ export default function OrderDetailModal({
                                   <CheckSquare size={13} /> Payment Information
                                 </h3>
                                 {!isEditingPayment && canEditPayment && (
+                                  <button onClick={handleReversePayment} disabled={isUpdating} className="px-2 py-1 text-[10px] font-bold bg-amber-100 text-amber-700 rounded hover:bg-amber-200 transition disabled:opacity-50">
+                                    Move back to Payment Pending
+                                  </button>
+                                )}
+                                {!isEditingPayment && canEditPayment && (
                                   <button
                                     onClick={() => {
                                       const defaultDate = selectedBatch.paymentReceivedDate
@@ -1586,6 +1641,37 @@ export default function OrderDetailModal({
                           </div>
                         )}
 
+                        {/* Upload on GeM Toggle */}
+                        {selectedBatch.firmName === "GeM" && (
+                          <div className={`flex items-center justify-between p-3 rounded-lg border ${selectedBatch.gemBillUploaded === "Yes" ? "bg-emerald-50 border-emerald-200" : "bg-red-50 border-red-200"}`}>
+                            <div className="flex items-center gap-2.5">
+                              <div className={`p-2 rounded-lg ${selectedBatch.gemBillUploaded === "Yes" ? "bg-emerald-100 text-emerald-600" : "bg-red-100 text-red-600"}`}>
+                                <UploadCloud size={16} />
+                              </div>
+                              <div>
+                                <div className="font-bold text-slate-700 text-xs">Upload on GeM?</div>
+                                <div className="text-[10px] text-slate-500">
+                                  {selectedBatch.gemBillUploaded === "Yes"
+                                    ? "Yes — Bill uploaded on GeM portal"
+                                    : "No — Bill not yet uploaded on GeM portal"}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex bg-white rounded-md border border-slate-300 p-0.5">
+                              <button
+                                onClick={() => handleToggleGemUpload(false)}
+                                disabled={isUpdating}
+                                className={`px-3 py-1 rounded text-[10px] font-bold transition ${selectedBatch.gemBillUploaded !== "Yes" ? "bg-red-600 text-white shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
+                              >No</button>
+                              <button
+                                onClick={() => handleToggleGemUpload(true)}
+                                disabled={isUpdating}
+                                className={`px-3 py-1 rounded text-[10px] font-bold transition ${selectedBatch.gemBillUploaded === "Yes" ? "bg-emerald-600 text-white shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
+                              >Yes</button>
+                            </div>
+                          </div>
+                        )}
+
                         {/* Installation Toggle */}
                         {!isCancelledOrder && (
                           <div className={`flex items-center justify-between p-3 rounded-lg border ${isInstallationRequired(selectedBatch.installationRequired) ? "bg-indigo-50 border-indigo-200" : "bg-slate-50 border-slate-200"}`}>
@@ -1597,7 +1683,7 @@ export default function OrderDetailModal({
                                 <div className="font-bold text-slate-700 text-xs">Installation Required?</div>
                                 <div className="text-[10px] text-slate-500">
                                   {isInstallationRequired(selectedBatch.installationRequired)
-                                    ? "Yes — Will appear in Installation tab"
+                                    ? installationSummary(selectedBatch)
                                     : "No — Default. Toggle to enable"}
                                 </div>
                               </div>
@@ -1615,6 +1701,14 @@ export default function OrderDetailModal({
                               >Yes</button>
                             </div>
                           </div>
+                        )}
+
+                        {!isCancelledOrder && isInstallationRequired(selectedBatch.installationRequired) && (
+                          <InstallationStatusPicker
+                            status={selectedBatch.installationStatus || selectedBatch.items?.[0]?.installationStatus}
+                            disabled={isUpdating || !canEditOrder}
+                            onPick={handleUpdateInstallationStatus}
+                          />
                         )}
 
                         </div>
@@ -1652,6 +1746,11 @@ export default function OrderDetailModal({
                                   {gatepassLoading ? <Loader2 size={12} className="animate-spin" /> : <FileText size={12} />} Download
                                 </button>
                               );
+                              const challanAction = (
+                                <button onClick={() => setChallanOrderGuid(selectedBatch?.items?.[0]?.orderGuid || selectedBatch?.items?.[0]?._orderId)} className="w-full text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white py-2 rounded-lg transition-colors flex items-center justify-center gap-1.5 active:scale-95">
+                                  <FileText size={12} /> Generate / View
+                                </button>
+                              );
                               if (isMarketplace) {
                                 return (
                                   <>
@@ -1672,6 +1771,7 @@ export default function OrderDetailModal({
                                       accentBg="bg-amber-50" accentText="text-amber-600" buttonClass="bg-amber-600 hover:bg-amber-700"
                                     />
                                     <DocCard label="Gate Pass" accentBg="bg-teal-50" accentText="text-teal-600" action={gatePassAction} />
+                                    <DocCard label="Challan (Generated)" accentBg="bg-indigo-50" accentText="text-indigo-600" action={challanAction} />
                                     {installationReportCard}
                                   </>
                                 );
@@ -1721,62 +1821,92 @@ export default function OrderDetailModal({
                                     accentBg="bg-emerald-50" accentText="text-emerald-600" buttonClass="bg-emerald-600 hover:bg-emerald-700"
                                   />
                                   <DocCard label="Gate Pass" accentBg="bg-teal-50" accentText="text-teal-600" action={gatePassAction} />
+                                    <DocCard label="Challan (Generated)" accentBg="bg-indigo-50" accentText="text-indigo-600" action={challanAction} />
                                   {installationReportCard}
                                 </>
                               );
                             })()}
                           </div>
-                          {/* Additional / Custom Docs shown inside Audit section */}
+                          {/* Additional / Custom Docs shown inside Audit section: folders and single documents, as tiles */}
                           {(() => {
-                            const extraDocsInAudit = Array.from(latestCustomDocByType.values());
-                            if (extraDocsInAudit.length === 0) return null;
+                            // every additional document (not only the latest one of a name), except those that have their own card above
+                            const docs = customDocsInAudit.filter((d) => d.docType !== "challan");
+                            // the installation report uploaded on the Installation page is kept on the installation record, not in the documents list: show it here too
+                            const repFiles = parseReports((selectedBatch.items || []).find((i) => i.installationReport)?.installationReport);
+                            repFiles.forEach((repFile, n) => { if (!docs.some((d) => d.filename === repFile)) docs.push({ docType: repFiles.length > 1 ? `Installation Report ${n + 1}` : "installationReport", filename: repFile, readOnly: true }); });
+                            if (docs.length === 0) return null;
+                            // a document named "Folder name / File name" belongs to that folder
+                            const folders = new Map();
+                            const singles = [];
+                            docs.forEach((d) => {
+                              const k = String(d.docType).indexOf(" / ");
+                              if (k > 0) {
+                                const n = d.docType.slice(0, k);
+                                if (!folders.has(n)) folders.set(n, []);
+                                folders.get(n).push({ doc: d, label: d.docType.slice(k + 3) });
+                              } else singles.push({ doc: d, label: d.docType === "installationReport" ? "Installation Report" : d.docType });
+                            });
+                            const canEditDocs = canEditOrder && !isCancelledOrder;
+                            const ACCEPT_DOCS = ".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv,.txt,.zip,.rar,.7z";
+                            const fileTile = ({ doc, label }, idx) => (
+                              <div key={`${doc.filename}-${idx}`} className="flex flex-col items-center rounded-2xl border border-slate-200 bg-white p-3 text-center transition hover:shadow-md">
+                                <button type="button" onClick={() => handleViewDocument(doc.filename)} className="flex flex-col items-center gap-2 w-full" title={`Open ${label}`}>
+                                  <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-violet-100 text-violet-600"><FileText size={22} /></span>
+                                  <span className="w-full text-xs font-semibold leading-snug text-slate-700 break-words line-clamp-2" title={label}>{label}</span>
+                                </button>
+                                <div className="mt-2 flex items-center gap-1">
+                                  <button type="button" onClick={() => handleViewDocument(doc.filename)} className="text-[11px] font-bold text-indigo-600 hover:bg-indigo-50 px-2 py-1 rounded-lg">View</button>
+                                  {canEditDocs && !doc.readOnly && (
+                                    <>
+                                      <label className="cursor-pointer p-1.5 rounded-lg hover:bg-blue-100" title="Replace document">
+                                        <RefreshCw size={13} className="text-blue-500" />
+                                        <input type="file" className="hidden" accept={ACCEPT_DOCS}
+                                          onChange={(e) => { const f = e.target.files[0]; if (f) handleReplaceExtraDoc(doc.filename, doc.docType, f); e.target.value = ""; }} />
+                                      </label>
+                                      <button type="button" onClick={() => handleDeleteExtraDoc(doc.filename, doc.docType)} className="p-1.5 rounded-lg hover:bg-red-100" title="Delete document">
+                                        <Trash2 size={13} className="text-red-500" />
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                            const opened = openFolder && folders.has(openFolder) ? openFolder : null;
                             return (
                               <div className="px-4 pb-4">
-                                <h4 className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-2 pt-3 border-t border-slate-100 flex items-center gap-1.5">
+                                <h4 className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-3 pt-3 border-t border-slate-100 flex items-center gap-1.5">
                                   <FileText size={11} /> Additional Documents
                                 </h4>
-                                <div className="space-y-1.5">
-                                  {extraDocsInAudit.map((doc, idx) => (
-                                    <div key={idx} className="flex items-center gap-3 bg-slate-50 hover:bg-slate-100 border border-slate-200 px-3.5 py-2.5 rounded-xl transition-colors">
-                                      <div className="w-7 h-7 rounded-lg bg-violet-100 text-violet-600 flex items-center justify-center shrink-0">
-                                        <FileText size={13} />
-                                      </div>
-                                      <span className="text-xs text-slate-700 font-semibold flex-1 truncate">{doc.docType}</span>
-                                      <div className="flex items-center gap-1 shrink-0">
-                                        <button
-                                          onClick={() => handleViewDocument(doc.filename)}
-                                          className="text-[11px] font-bold text-indigo-600 hover:text-white hover:bg-indigo-600 px-2.5 py-1.5 rounded-lg transition-colors"
-                                        >
-                                          View
-                                        </button>
-                                        {canEditOrder && !isCancelledOrder && (
-                                          <>
-                                            <label className="cursor-pointer p-1.5 rounded-lg hover:bg-blue-100 transition-colors" title="Replace document">
-                                              <RefreshCw size={13} className="text-blue-500" />
-                                              <input
-                                                type="file"
-                                                className="hidden"
-                                                accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.xlsx,.xls"
-                                                onChange={e => {
-                                                  const f = e.target.files[0];
-                                                  if (f) handleReplaceExtraDoc(doc.filename, doc.docType, f);
-                                                  e.target.value = "";
-                                                }}
-                                              />
-                                            </label>
-                                            <button
-                                              onClick={() => handleDeleteExtraDoc(doc.filename, doc.docType)}
-                                              className="p-1.5 rounded-lg hover:bg-red-100 transition-colors"
-                                              title="Delete document"
-                                            >
-                                              <Trash2 size={13} className="text-red-500" />
-                                            </button>
-                                          </>
-                                        )}
-                                      </div>
-                                    </div>
+                                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                                  {[...folders.entries()].map(([name, files]) => (
+                                    <button key={name} type="button" onClick={() => setOpenFolder(opened === name ? null : name)} title={`Open folder ${name}`}
+                                      className={`flex flex-col items-center gap-1.5 rounded-2xl border-2 p-3 text-center transition hover:shadow-md ${opened === name ? "border-amber-400 bg-amber-50" : "border-amber-100 bg-amber-50/40 hover:border-amber-300"}`}>
+                                      <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-amber-100 text-amber-600"><Folder size={26} /></span>
+                                      <span className="w-full text-xs font-black text-slate-800 break-words line-clamp-2" title={name}>{name}</span>
+                                      <span className="text-[10px] font-bold text-amber-700">{files.length} file{files.length > 1 ? "s" : ""}</span>
+                                    </button>
                                   ))}
+                                  {singles.map(fileTile)}
                                 </div>
+
+                                {opened && (
+                                  <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50/40 p-3">
+                                    <div className="mb-3 flex items-center gap-2">
+                                      <Folder size={16} className="text-amber-600" />
+                                      <span className="flex-1 truncate text-sm font-black text-slate-800">{opened}</span>
+                                      <span className="text-[10px] font-bold text-amber-700">{folders.get(opened).length} files</span>
+                                      {canEditDocs && (
+                                        <label className="cursor-pointer text-[11px] font-bold text-violet-700 hover:bg-violet-100 rounded-lg px-2 py-1" title="Add more files to this folder">
+                                          + Add files
+                                          <input type="file" multiple className="hidden" accept={ACCEPT_DOCS}
+                                            onChange={(e) => { const fs = Array.from(e.target.files || []); if (fs.length) handleUploadExtraDocs(fs.map((f) => ({ name: `${opened} / ${f.name}`, file: f }))); e.target.value = ""; }} />
+                                        </label>
+                                      )}
+                                      <button type="button" onClick={() => setOpenFolder(null)} className="p-1 rounded-lg text-slate-400 hover:bg-white hover:text-slate-600" title="Close folder"><X size={15} /></button>
+                                    </div>
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">{folders.get(opened).map(fileTile)}</div>
+                                  </div>
+                                )}
                               </div>
                             );
                           })()}
@@ -1786,54 +1916,111 @@ export default function OrderDetailModal({
                         {(() => {
                           const isMarketplaceOrder = selectedBatch.firmName === "Amazon" || selectedBatch.firmName === "Flipkart";
                           if (isMarketplaceOrder) return null;
-                          const STANDARD_TYPES = ["invoice", "ewayBill", "pod", "gemContract"];
-                          // const extraDocs = (selectedBatch.documents || []).filter(d => !STANDARD_TYPES.includes(d.docType));
                           if (!canEditOrder || isCancelledOrder) return null;
+                          const ACCEPT = ".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.xlsx,.xls,.csv,.txt,.zip,.rar,.7z";
+                          const ready = docRows.filter((r) => r.file);
+                          const addFolderFiles = (list, fromFolderPick) => {
+                            const files = Array.from(list || []).filter((f) => !f.name.startsWith("."));
+                            if (!files.length) return;
+                            if (fromFolderPick && !folderName.trim()) {
+                              const first = files[0].webkitRelativePath || "";
+                              if (first.includes("/")) setFolderName(first.split("/")[0]);
+                            }
+                            setFolderFiles((cur) => [...cur, ...files.filter((f) => !cur.some((c) => c.name === f.name && c.size === f.size))]);
+                          };
                           return (
                             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
-                              <div className="bg-gradient-to-r from-violet-600 to-indigo-700 px-4 py-3">
+                              <div className="bg-gradient-to-r from-violet-600 to-indigo-700 px-4 py-3 flex items-center justify-between gap-2">
                                 <h3 className="text-xs font-black text-white flex items-center gap-2">
-                                  <UploadCloud size={14} /> Upload Additional Document
+                                  <UploadCloud size={14} /> Upload Additional Documents
                                 </h3>
+                                {uploadKind ? (
+                                  <button type="button" onClick={resetUploadForm} className="text-[10px] font-bold text-white/80 hover:text-white underline">Change</button>
+                                ) : <span className="text-[10px] font-bold text-white/70">PDF, images, Word, Excel, ZIP</span>}
                               </div>
-                              <div className="p-3 space-y-2.5">
-                                <input
-                                  type="text"
-                                  placeholder="Enter document name (e.g. Inspection Certificate)"
-                                  value={extraDocType}
-                                  onChange={e => setExtraDocType(e.target.value)}
-                                  className="w-full text-xs border border-violet-200 bg-white rounded-lg px-2.5 py-2 focus:ring-2 focus:ring-violet-400 outline-none font-medium text-slate-700 placeholder-slate-300"
-                                />
-                                <div className="flex items-center gap-2">
-                                  <label className="flex-1 cursor-pointer">
-                                    <div className={`flex items-center gap-2 border rounded-lg px-3 py-2 transition-colors ${extraDocFile ? "border-violet-400 bg-violet-100" : "border-violet-200 bg-white hover:bg-violet-50"}`}>
-                                      <UploadCloud size={14} className={extraDocFile ? "text-violet-600" : "text-slate-400"} />
-                                      <span className={`text-xs font-medium truncate ${extraDocFile ? "text-violet-700" : "text-slate-400"}`}>
-                                        {extraDocFile ? extraDocFile.name : "Choose file (PDF, DOC, JPG, PNG)"}
-                                      </span>
-                                    </div>
-                                    <input
-                                      ref={extraDocInputRef}
-                                      type="file"
-                                      className="hidden"
-                                      accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.xlsx,.xls"
-                                      onChange={e => setExtraDocFile(e.target.files[0] || null)}
-                                    />
-                                  </label>
-                                  {extraDocFile && (
-                                    <button onClick={() => { setExtraDocFile(null); if (extraDocInputRef.current) extraDocInputRef.current.value = ""; }} className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors">
-                                      <X size={14} />
-                                    </button>
-                                  )}
+
+                              {!uploadKind && (
+                                <div className="p-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <button type="button" onClick={() => setUploadKind("single")} className="text-left rounded-xl border-2 border-violet-200 hover:border-violet-400 hover:bg-violet-50 p-4 transition">
+                                    <FileText size={20} className="text-violet-600 mb-1.5" />
+                                    <p className="text-sm font-black text-slate-800">Single document</p>
+                                    <p className="text-[11px] text-slate-500">One or a few documents, each with its own name.</p>
+                                  </button>
+                                  <button type="button" onClick={() => setUploadKind("folder")} className="text-left rounded-xl border-2 border-amber-200 hover:border-amber-400 hover:bg-amber-50 p-4 transition">
+                                    <Folder size={20} className="text-amber-600 mb-1.5" />
+                                    <p className="text-sm font-black text-slate-800">Folder (many files together)</p>
+                                    <p className="text-[11px] text-slate-500">Upload many files at once and keep them in one folder.</p>
+                                  </button>
                                 </div>
-                                <button
-                                  onClick={handleUploadExtraDoc}
-                                  disabled={!extraDocFile || uploadingExtraDoc || !extraDocType.trim()}
-                                  className="w-full flex items-center justify-center gap-2 text-xs font-black bg-violet-600 hover:bg-violet-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white px-4 py-2.5 rounded-xl transition-all active:scale-95 shadow-md shadow-violet-200"
-                                >
-                                  {uploadingExtraDoc ? <><Loader2 size={13} className="animate-spin" /> Uploading...</> : <><UploadCloud size={13} /> Upload Document</>}
-                                </button>
-                              </div>
+                              )}
+
+                              {uploadKind === "single" && (
+                                <div className="p-3 space-y-2.5">
+                                  {docRows.map((row, idx) => (
+                                    <div key={row.id} className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-xl border border-violet-100 bg-violet-50/40 p-2">
+                                      <span className="hidden sm:flex w-5 h-5 shrink-0 items-center justify-center rounded-full bg-violet-100 text-[10px] font-black text-violet-700">{idx + 1}</span>
+                                      <input type="text" placeholder="Document name (e.g. Inspection Certificate)" value={row.name} onChange={(e) => setDocRow(row.id, { name: e.target.value })}
+                                        className="sm:w-64 text-xs border border-violet-200 bg-white rounded-lg px-2.5 py-2 focus:ring-2 focus:ring-violet-400 outline-none font-medium text-slate-700 placeholder-slate-300" />
+                                      <label className="flex-1 min-w-0 cursor-pointer">
+                                        <div className={`flex items-center gap-2 border rounded-lg px-3 py-2 transition-colors ${row.file ? "border-violet-400 bg-violet-100" : "border-violet-200 bg-white hover:bg-violet-50"}`}>
+                                          <UploadCloud size={14} className={row.file ? "text-violet-600" : "text-slate-400"} />
+                                          <span className={`text-xs font-medium truncate ${row.file ? "text-violet-700" : "text-slate-400"}`}>{row.file ? row.file.name : "Choose file"}</span>
+                                        </div>
+                                        <input type="file" className="hidden" accept={ACCEPT}
+                                          onChange={(e) => { const f = e.target.files[0]; if (f) setDocRow(row.id, { file: f, name: row.name || f.name.replace(/\.[^.]+$/, "") }); e.target.value = ""; }} />
+                                      </label>
+                                      <button type="button" onClick={() => removeDocRow(row.id)} title="Remove this row" className="self-end sm:self-auto p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"><X size={14} /></button>
+                                    </div>
+                                  ))}
+                                  <button type="button" onClick={() => addDocRow()} title="Add another document"
+                                    className="flex items-center gap-1.5 text-xs font-black text-violet-700 border-2 border-dashed border-violet-300 hover:bg-violet-50 rounded-xl px-3 py-2 transition-colors">
+                                    <Plus size={14} /> Add another document
+                                  </button>
+                                  <button
+                                    onClick={async () => { const done = await handleUploadExtraDocs(docRows); if (done) resetUploadForm(); }}
+                                    disabled={!ready.length || uploadingExtraDoc}
+                                    className="w-full flex items-center justify-center gap-2 text-xs font-black bg-violet-600 hover:bg-violet-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white px-4 py-2.5 rounded-xl transition-all active:scale-95 shadow-md shadow-violet-200"
+                                  >
+                                    {uploadingExtraDoc ? <><Loader2 size={13} className="animate-spin" /> Uploading...</> : <><UploadCloud size={13} /> Upload {ready.length > 1 ? `${ready.length} documents` : "document"}</>}
+                                  </button>
+                                </div>
+                              )}
+
+                              {uploadKind === "folder" && (
+                                <div className="p-3 space-y-2.5">
+                                  <input type="text" placeholder="Folder name (e.g. Quotations)" value={folderName} onChange={(e) => setFolderName(e.target.value.replace(/\//g, "-"))}
+                                    className="w-full text-sm border border-amber-200 bg-white rounded-lg px-3 py-2 focus:ring-2 focus:ring-amber-400 outline-none font-semibold text-slate-700 placeholder-slate-300" />
+                                  <div className="flex flex-wrap gap-2">
+                                    <label className="flex items-center gap-1.5 cursor-pointer text-xs font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-xl px-3 py-2 transition-colors">
+                                      <UploadCloud size={14} /> Choose files
+                                      <input type="file" multiple className="hidden" accept={ACCEPT} onChange={(e) => { addFolderFiles(e.target.files, false); e.target.value = ""; }} />
+                                    </label>
+                                    <label className="flex items-center gap-1.5 cursor-pointer text-xs font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-xl px-3 py-2 transition-colors" title="Pick a whole folder from your computer">
+                                      <Folder size={14} /> Choose a folder from computer
+                                      <input type="file" multiple className="hidden" webkitdirectory="" directory="" onChange={(e) => { addFolderFiles(e.target.files, true); e.target.value = ""; }} />
+                                    </label>
+                                  </div>
+                                  {folderFiles.length > 0 && (
+                                    <div className="rounded-xl border border-amber-100 bg-amber-50/40 divide-y divide-amber-100 max-h-56 overflow-y-auto">
+                                      {folderFiles.map((f, i) => (
+                                        <div key={`${f.name}-${i}`} className="flex items-center gap-2 px-3 py-1.5 text-xs">
+                                          <FileText size={12} className="text-amber-600 shrink-0" />
+                                          <span className="flex-1 truncate text-slate-700" title={f.name}>{f.name}</span>
+                                          <span className="text-[10px] text-slate-400 shrink-0">{(f.size / 1024).toFixed(0)} KB</span>
+                                          <button type="button" onClick={() => setFolderFiles((cur) => cur.filter((_, k) => k !== i))} className="p-1 text-slate-400 hover:text-red-500"><X size={12} /></button>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                  <button
+                                    onClick={async () => { const done = await handleUploadExtraDocs(folderFiles.map((f) => ({ name: `${folderName.trim()} / ${f.name}`, file: f }))); if (done) resetUploadForm(); }}
+                                    disabled={!folderFiles.length || !folderName.trim() || uploadingExtraDoc}
+                                    className="w-full flex items-center justify-center gap-2 text-xs font-black bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white px-4 py-2.5 rounded-xl transition-all active:scale-95 shadow-md shadow-amber-200"
+                                  >
+                                    {uploadingExtraDoc ? <><Loader2 size={13} className="animate-spin" /> Uploading...</> : <><Folder size={13} /> Upload {folderFiles.length || ""} file{folderFiles.length === 1 ? "" : "s"} to folder{folderName.trim() ? ` "${folderName.trim()}"` : ""}</>}
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           );
                         })()}
@@ -2008,37 +2195,6 @@ export default function OrderDetailModal({
                           );
                         })()}
 
-                        {/* Upload on GeM Toggle */}
-                        {selectedBatch.firmName === "GeM" && (
-                          <div className={`flex items-center justify-between p-3 rounded-lg border ${selectedBatch.gemBillUploaded === "Yes" ? "bg-emerald-50 border-emerald-200" : "bg-red-50 border-red-200"}`}>
-                            <div className="flex items-center gap-2.5">
-                              <div className={`p-2 rounded-lg ${selectedBatch.gemBillUploaded === "Yes" ? "bg-emerald-100 text-emerald-600" : "bg-red-100 text-red-600"}`}>
-                                <UploadCloud size={16} />
-                              </div>
-                              <div>
-                                <div className="font-bold text-slate-700 text-xs">Upload on GeM?</div>
-                                <div className="text-[10px] text-slate-500">
-                                  {selectedBatch.gemBillUploaded === "Yes"
-                                    ? "Yes — Bill uploaded on GeM portal"
-                                    : "No — Bill not yet uploaded on GeM portal"}
-                                </div>
-                              </div>
-                            </div>
-                            <div className="flex bg-white rounded-md border border-slate-300 p-0.5">
-                              <button
-                                onClick={() => handleToggleGemUpload(false)}
-                                disabled={isUpdating}
-                                className={`px-3 py-1 rounded text-[10px] font-bold transition ${selectedBatch.gemBillUploaded !== "Yes" ? "bg-red-600 text-white shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
-                              >No</button>
-                              <button
-                                onClick={() => handleToggleGemUpload(true)}
-                                disabled={isUpdating}
-                                className={`px-3 py-1 rounded text-[10px] font-bold transition ${selectedBatch.gemBillUploaded === "Yes" ? "bg-emerald-600 text-white shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
-                              >Yes</button>
-                            </div>
-                          </div>
-                        )}
-
                         {/* Update Status */}
                         {selectedBatch.status !== "Completed" && !isCancelledOrder ? (
                           <div className={`border rounded-lg p-3 ${isOnHoldOrder ? "bg-yellow-50 border-yellow-200" : "bg-indigo-50 border-indigo-200"}`}>
@@ -2119,6 +2275,14 @@ export default function OrderDetailModal({
                         {/* ── EMAIL TAB ── */}
                         {modalDetailTab === "email" && (
                           <EmailComposeTab orderGuid={selectedBatch?.items?.[0]?.orderGuid || selectedBatch?.items?.[0]?._orderId} />
+                        )}
+
+                        {/* ── INDIA POST TRACKING TAB ── */}
+                        {modalDetailTab === "indiapost" && (
+                          <IndiaPostTrackingTab
+                            orderGuid={selectedBatch?.items?.[0]?.orderGuid || selectedBatch?.items?.[0]?._orderId}
+                            trackingId={selectedBatch?.items?.[0]?.trackingId}
+                          />
                         )}
 
                         {/* ─ legacy content below is hidden; all content moved to tabs above ─ */}
@@ -2207,6 +2371,11 @@ export default function OrderDetailModal({
                                         <CheckSquare size={13} /> Payment Information
                                       </h3>
                                       {!isEditingPayment && canEditPayment && (
+                                        <button onClick={handleReversePayment} disabled={isUpdating} className="px-2 py-1 text-[10px] font-bold bg-amber-100 text-amber-700 rounded hover:bg-amber-200 transition disabled:opacity-50">
+                                          Move back to Payment Pending
+                                        </button>
+                                      )}
+                                      {!isEditingPayment && canEditPayment && (
                                         <button
                                           onClick={() => {
                                             const defaultDate = selectedBatch.paymentReceivedDate
@@ -2282,6 +2451,9 @@ export default function OrderDetailModal({
                                         { label: "Last Delivery", value: safeFormatDate(selectedBatch.lastDeliveryDate) || "—" },
                                         { label: "Warranty", value: selectedBatch.warranty || "N/A" },
                                         ...(selectedBatch.warrantyStartDate ? [{ label: "Warranty Start Date", value: safeFormatDate(selectedBatch.warrantyStartDate) }] : []),
+                                        ...(selectedBatch.orderRemarks ? [{ label: "Order Remarks", value: selectedBatch.orderRemarks, break: true, fullWidth: true }] : []),
+                                  ...(selectedBatch.billingRemarks ? [{ label: "Billing Remarks", value: selectedBatch.billingRemarks, break: true, fullWidth: true }] : []),
+                                  ...(selectedBatch.dispatchRemarks ? [{ label: "Dispatch Remarks", value: selectedBatch.dispatchRemarks, break: true, fullWidth: true }] : []),
                                         ...(currentUser?.role === "Admin" ? [
                                           { label: "Dispatched By", value: selectedBatch.dispatchedBy || "Unknown" },
                                           ...(isCancelledOrder ? [{ label: "Cancelled By", value: selectedBatch.cancelledBy || "Unknown" }] : [])
@@ -2588,7 +2760,7 @@ export default function OrderDetailModal({
                                 <div className="font-bold text-slate-700 text-xs">Installation Required?</div>
                                 <div className="text-[10px] text-slate-500">
                                   {isInstallationRequired(selectedBatch.installationRequired)
-                                    ? "Yes — Will appear in Installation tab"
+                                    ? installationSummary(selectedBatch)
                                     : "No — Default. Toggle to enable"}
                                 </div>
                               </div>
@@ -2618,6 +2790,14 @@ export default function OrderDetailModal({
                           </div>
                         )}
 
+                        {!isCancelledOrder && isInstallationRequired(selectedBatch.installationRequired) && (
+                          <InstallationStatusPicker
+                            status={selectedBatch.installationStatus || selectedBatch.items?.[0]?.installationStatus}
+                            disabled={isUpdating || !canEditOrder}
+                            onPick={handleUpdateInstallationStatus}
+                          />
+                        )}
+
                         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
                           <div className="bg-slate-50 px-3 py-2 border-b border-slate-200 flex items-center justify-between">
                             <h3 className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
@@ -2640,22 +2820,22 @@ export default function OrderDetailModal({
                               )}
                               {(() => {
                                 const hpSerials = (selectedBatch.displayItems || [])
-                                  .map(item => getItemSerial(item))
-                                  .filter(s => s && s !== "N/A");
+                                  .map(item => ({ serial: getItemSerial(item), brand: item.companyName }))
+                                  .filter(x => x.serial && x.serial !== "N/A" && brandWarranty.ruleFor(x.brand));
                                 if (hpSerials.length < 2) return null;
                                 return (
                                   <button
                                     onClick={() => {
-                                      hpSerials.forEach((serial, i) => {
+                                      hpSerials.forEach((x, i) => {
                                         setTimeout(() => {
-                                          openHpWarrantyBridge(serial);
+                                          brandWarranty.open(x.brand, x.serial);
                                         }, i * 500);
                                       });
                                     }}
                                     className="flex items-center gap-1 text-[10px] font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2 py-0.5 rounded transition-colors cursor-pointer"
-                                    title={`Check HP Warranty for all ${hpSerials.length} serial numbers`}
+                                    title={`Check the warranty of all ${hpSerials.length} serial numbers`}
                                   >
-                                    <ExternalLink size={9} /> Check All HP ({hpSerials.length})
+                                    <ExternalLink size={9} /> Check all warranty ({hpSerials.length})
                                   </button>
                                 );
                               })()}
@@ -2709,13 +2889,13 @@ export default function OrderDetailModal({
                                         <span className={`font-mono ${returned ? "text-red-600" : replaced ? "text-indigo-600" : "text-slate-600"}`}>
                                           {itemSerial || "N/A"}
                                         </span>
-                                        {itemSerial && itemSerial !== "N/A" && (
+                                        {itemSerial && itemSerial !== "N/A" && brandWarranty.ruleFor(item.companyName) && (
                                           <button
-                                            onClick={() => openHpWarrantyBridge(itemSerial)}
+                                            onClick={() => brandWarranty.open(item.companyName, itemSerial)}
                                             className="mt-0.5 flex items-center gap-0.5 w-fit text-[9px] font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-1.5 py-0.5 rounded transition-colors cursor-pointer"
-                                            title={`Check HP Warranty for ${itemSerial}`}
+                                            title={`Check ${item.companyName} warranty for ${itemSerial}`}
                                           >
-                                            <ExternalLink size={8} /> HP Warranty
+                                            <ExternalLink size={8} /> {item.companyName} Warranty
                                           </button>
                                         )}
                                         {replaced && (
@@ -2789,7 +2969,7 @@ export default function OrderDetailModal({
                               <tfoot>
                                 {f.totalValue !== f.netValue && (
                                 <tr className="bg-slate-50 border-t border-slate-200">
-                                  <td colSpan="5" className="px-3 py-2 text-right text-slate-500 font-medium text-[10px] uppercase">
+                                  <td colSpan="6" className="px-3 py-2 text-right text-slate-500 font-medium text-[10px] uppercase">
                                     Total Batch Value ({f.totalCount} items)
                                   </td>
                                   <td className={`px-3 py-2 text-right font-bold text-xs ${isCancelledOrder ? "text-red-400 line-through" : "text-slate-800"}`}>
@@ -2800,7 +2980,7 @@ export default function OrderDetailModal({
 
                                 {f.returnedValue > 0 && !isCancelledOrder && activeTab === "active" && (
                                   <tr className="bg-red-50 border-t border-red-100">
-                                    <td colSpan="5" className="px-3 py-2 text-right text-red-600 font-medium text-[10px] uppercase flex items-center justify-end gap-1">
+                                    <td colSpan="6" className="px-3 py-2 text-right text-red-600 font-medium text-[10px] uppercase flex items-center justify-end gap-1">
                                       <RotateCcw size={9} /> Less: Returns ({f.returnedCount} item{f.returnedCount > 1 ? "s" : ""})
                                     </td>
                                     <td className="px-3 py-2 text-right font-bold text-red-600 text-xs">
@@ -2814,7 +2994,7 @@ export default function OrderDetailModal({
                                       isOnHoldOrder ? "bg-yellow-50 border-yellow-200" :
                                         "bg-indigo-50 border-indigo-200"
                                     }`}>
-                                    <td colSpan="5" className={`px-3 py-2.5 text-right font-bold uppercase text-[10px] ${(f.returnedCount > 0 && activeTab === "active") ? "text-amber-700" :
+                                    <td colSpan="6" className={`px-3 py-2.5 text-right font-bold uppercase text-[10px] ${(f.returnedCount > 0 && activeTab === "active") ? "text-amber-700" :
                                         isOnHoldOrder ? "text-yellow-700" :
                                           "text-indigo-700"
                                       }`}>
@@ -2833,7 +3013,7 @@ export default function OrderDetailModal({
 
                                 {isCancelledOrder && (
                                   <tr className="border-t-2 bg-red-50 border-red-200">
-                                    <td colSpan="5" className="px-3 py-2.5 text-right font-bold uppercase text-[10px] text-red-700">
+                                    <td colSpan="6" className="px-3 py-2.5 text-right font-bold uppercase text-[10px] text-red-700">
                                       Order Cancelled — No Billing
                                     </td>
                                     <td className="px-3 py-2.5 text-right font-bold text-sm text-red-700">

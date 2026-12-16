@@ -145,7 +145,7 @@ export default function WarrantyEmailTemplate() {
 
       {/* Placeholder chips */}
       <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
-        <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wide mb-2.5">
+        <p className="text-xs font-medium text-slate-500 mb-2.5">
           Available Placeholders — click to insert at cursor
         </p>
         <div className="flex flex-wrap gap-2">
@@ -163,11 +163,11 @@ export default function WarrantyEmailTemplate() {
       </div>
 
       {/* Fields */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 space-y-4">
         {/* To / CC / BCC row */}
         <div className="grid grid-cols-1 gap-3">
           <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1.5">
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">
               To <span className="text-slate-400 font-normal">(HP / vendor email)</span>
             </label>
             <input
@@ -180,7 +180,7 @@ export default function WarrantyEmailTemplate() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1.5">
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">
                 CC <span className="text-slate-400 font-normal">(comma-separated)</span>
               </label>
               <input
@@ -192,7 +192,7 @@ export default function WarrantyEmailTemplate() {
               />
             </div>
             <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1.5">
+              <label className="block text-xs font-medium text-slate-600 mb-1.5">
                 BCC <span className="text-slate-400 font-normal">(comma-separated)</span>
               </label>
               <input
@@ -208,7 +208,7 @@ export default function WarrantyEmailTemplate() {
 
         {/* Subject */}
         <div>
-          <label className="block text-xs font-bold text-slate-600 mb-1.5">Email Subject</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1.5">Email Subject</label>
           {preview ? (
             <div className="border border-slate-200 rounded-lg px-3 py-2 text-sm bg-slate-50 text-slate-800 min-h-[38px]">
               {renderPreview(subject) || <span className="text-slate-400 italic">No subject set</span>}
@@ -228,7 +228,7 @@ export default function WarrantyEmailTemplate() {
 
         {/* Body */}
         <div>
-          <label className="block text-xs font-bold text-slate-600 mb-1.5">Email Body</label>
+          <label className="block text-xs font-medium text-slate-600 mb-1.5">Email Body</label>
           {preview ? (
             <div className="border border-slate-200 rounded-lg px-3 py-3 text-sm bg-slate-50 text-slate-800 min-h-[240px] whitespace-pre-wrap">
               {renderPreview(body) || <span className="text-slate-400 italic">No body set</span>}

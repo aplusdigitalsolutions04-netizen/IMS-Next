@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { Sparkles, Loader2, KeyRound, Save, BarChart3, Filter, Eye, EyeOff, IndianRupee } from "lucide-react";
 import Swal from "sweetalert2";
 import { aiSettingsService } from "@/lib/services/aiSettingsService";
+import Pagination from "@/components/common/Pagination";
 
 // Mirrors SOURCE_LABELS in app/api/admin/ai-usage/route.js — every distinct
 // value lib/aiParse.js's logUsage() actually writes to ai_usage_log.source
@@ -22,6 +23,117 @@ function StatCard({ label, value }) {
     <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
       <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wide mb-1">{label}</p>
       <p className="text-2xl font-black text-slate-800">{value}</p>
+    </div>
+  );
+}
+
+const fmtNum = (n) => Number(n || 0).toLocaleString("en-IN");
+const fmtCompact = (n) => {
+  const v = Number(n || 0);
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
+  return String(v);
+};
+const dayLabel = (d) => new Date(`${d}T00:00:00`).toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+
+const PERIODS = [
+  { key: "today", label: "Today" },
+  { key: "yesterday", label: "Yesterday" },
+  { key: "last7", label: "Last 7 days" },
+  { key: "month", label: "This month" },
+  { key: "all", label: "All time" },
+];
+
+// Rupees and tokens at a glance: the periods, the last 30 days day by day, and who / which feature used it.
+function UsageOverview({ overview, formatInr }) {
+  if (!overview) return null;
+  const { periods, days, sources, users, pricing } = overview;
+  const maxCost = Math.max(...days.map((d) => d.costInr), 0.0001);
+  const allCost = periods.all.costInr || 0;
+  return (
+    <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-6">
+      <div className="flex flex-wrap items-center gap-3 mb-5">
+        <div className="bg-emerald-50 p-2.5 rounded-xl text-emerald-600"><IndianRupee size={18} /></div>
+        <div>
+          <h3 className="text-lg font-black text-slate-800">Cost and tokens at a glance</h3>
+          <p className="text-xs font-medium text-slate-400">Rupees are an estimate saved with every AI call (OpenAI&apos;s own bill may differ slightly).</p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 mb-6 lg:grid-cols-5">
+        {PERIODS.map((p) => {
+          const v = periods[p.key];
+          return (
+            <div key={p.key} className={`rounded-2xl border p-4 ${p.key === "all" ? "border-indigo-200 bg-indigo-50/60" : "border-slate-200 bg-slate-50"}`}>
+              <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{p.label}</p>
+              <p className="mt-1 text-2xl font-black text-slate-800 tabular-nums">{formatInr(v.costInr)}</p>
+              <p className="mt-1 text-xs font-semibold text-slate-500">{fmtNum(v.totalTokens)} tokens</p>
+              <p className="text-[11px] font-medium text-slate-400">{fmtNum(v.calls)} call{v.calls === 1 ? "" : "s"}{v.calls > 0 ? ` · ${formatInr(v.costInr / v.calls)} per call` : ""}</p>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="mb-6">
+        <div className="mb-2 flex items-center justify-between">
+          <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Last 30 days (₹ per day)</p>
+          <p className="text-[11px] font-medium text-slate-400">Hover a bar for the day&apos;s tokens</p>
+        </div>
+        <div className="flex h-28 items-end gap-1 rounded-2xl border border-slate-100 bg-slate-50/60 p-3">
+          {days.map((d) => (
+            <div key={d.day} className="group relative flex h-full flex-1 items-end" title={`${dayLabel(d.day)}: ${formatInr(d.costInr)} · ${fmtNum(d.totalTokens)} tokens · ${d.calls} calls`}>
+              <div
+                className={`w-full rounded-t transition-all ${d.costInr > 0 ? "bg-indigo-500 group-hover:bg-indigo-600" : "bg-slate-200"}`}
+                style={{ height: `${d.costInr > 0 ? Math.max((d.costInr / maxCost) * 100, 4) : 2}%` }}
+              />
+            </div>
+          ))}
+        </div>
+        <div className="mt-1 flex justify-between text-[10px] font-semibold text-slate-400"><span>{dayLabel(days[0].day)}</span><span>{dayLabel(days[days.length - 1].day)}</span></div>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <div>
+          <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">By feature (all time)</p>
+          <div className="overflow-hidden rounded-2xl border border-slate-200">
+            <table className="w-full text-sm">
+              <thead><tr className="bg-slate-50 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400"><th className="px-3 py-2">Feature</th><th className="px-3 py-2 text-right">Calls</th><th className="px-3 py-2 text-right">Tokens</th><th className="px-3 py-2 text-right">Cost</th></tr></thead>
+              <tbody>
+                {sources.length === 0 ? <tr><td colSpan={4} className="px-3 py-6 text-center text-xs text-slate-400">Nothing used yet.</td></tr> : sources.map((r) => (
+                  <tr key={r.source} className="border-t border-slate-100">
+                    <td className="px-3 py-2 font-semibold text-slate-700">{r.sourceLabel}<div className="mt-1 h-1.5 w-full rounded-full bg-slate-100"><div className="h-1.5 rounded-full bg-indigo-400" style={{ width: `${allCost > 0 ? Math.max((r.costInr / allCost) * 100, 2) : 0}%` }} /></div></td>
+                    <td className="px-3 py-2 text-right tabular-nums text-slate-600">{fmtNum(r.calls)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-slate-600" title={`${fmtNum(r.promptTokens)} in · ${fmtNum(r.completionTokens)} out`}>{fmtCompact(r.totalTokens)}</td>
+                    <td className="px-3 py-2 text-right font-bold tabular-nums text-slate-800">{formatInr(r.costInr)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">By user (all time)</p>
+          <div className="overflow-hidden rounded-2xl border border-slate-200">
+            <table className="w-full text-sm">
+              <thead><tr className="bg-slate-50 text-left text-[10px] font-bold uppercase tracking-wide text-slate-400"><th className="px-3 py-2">User</th><th className="px-3 py-2 text-right">Calls</th><th className="px-3 py-2 text-right">Tokens</th><th className="px-3 py-2 text-right">Cost</th></tr></thead>
+              <tbody>
+                {users.length === 0 ? <tr><td colSpan={4} className="px-3 py-6 text-center text-xs text-slate-400">Nothing used yet.</td></tr> : users.map((r) => (
+                  <tr key={r.username} className="border-t border-slate-100">
+                    <td className="px-3 py-2 font-semibold text-slate-700">{r.username}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-slate-600">{fmtNum(r.calls)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-slate-600" title={`${fmtNum(r.promptTokens)} in · ${fmtNum(r.completionTokens)} out`}>{fmtCompact(r.totalTokens)}</td>
+                    <td className="px-3 py-2 text-right font-bold tabular-nums text-slate-800">{formatInr(r.costInr)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <p className="mt-5 rounded-xl bg-slate-50 px-4 py-3 text-xs font-medium text-slate-500">
+        How the rupees are worked out: model <b>{pricing.model}</b> costs <b>${pricing.inputPer1M}</b> per 1 million input (prompt) tokens and <b>${pricing.outputPer1M}</b> per 1 million output (completion) tokens, converted at <b>₹{pricing.usdInrRate || "88"}</b> per US dollar (change it above). Each call keeps the rupee value of the day it was made.
+      </p>
     </div>
   );
 }
@@ -202,6 +314,8 @@ export default function AiSettingsMaster() {
         )}
       </div>
 
+      <UsageOverview overview={usage.overview} formatInr={formatInr} />
+
       {/* Usage log */}
       <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-6">
         <div className="flex items-center gap-3 mb-6">
@@ -234,7 +348,7 @@ export default function AiSettingsMaster() {
           <div>
             <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wide mb-1 block">Source</label>
             <select value={sourceFilter} onChange={(e) => { setSourceFilter(e.target.value); setPage(1); }} className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-indigo-100">
-              {SOURCE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              {[SOURCE_OPTIONS[0], ...(usage.overview?.sources?.length ? usage.overview.sources.map((x) => ({ value: x.source, label: x.sourceLabel })) : SOURCE_OPTIONS.slice(1))].map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </div>
           <div>
@@ -257,6 +371,7 @@ export default function AiSettingsMaster() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-[10px] font-bold text-slate-400 uppercase tracking-wide border-b border-slate-100">
+                    <th className="py-2 pr-4 w-12">#</th>
                     <th className="py-2 pr-4">When</th>
                     <th className="py-2 pr-4">Where (Source)</th>
                     <th className="py-2 pr-4">User</th>
@@ -267,8 +382,9 @@ export default function AiSettingsMaster() {
                   </tr>
                 </thead>
                 <tbody>
-                  {usage.data.map((row) => (
+                  {usage.data.map((row, rowIdx) => (
                     <tr key={row.id} className="border-b border-slate-50 hover:bg-slate-50/60">
+                      <td className="py-2 pr-4 text-xs font-bold text-slate-400 tabular-nums">{(page - 1) * limit + rowIdx + 1}</td>
                       <td className="py-2.5 pr-4 text-slate-600 whitespace-nowrap">{new Date(row.createdAt).toLocaleString()}</td>
                       <td className="py-2.5 pr-4"><span className="text-xs font-bold text-indigo-700 bg-indigo-50 px-2 py-1 rounded-full">{row.sourceLabel}</span></td>
                       <td className="py-2.5 pr-4 text-slate-600">{row.username || "—"}</td>
@@ -282,13 +398,7 @@ export default function AiSettingsMaster() {
               </table>
             </div>
 
-            <div className="flex items-center justify-between mt-4 pt-4 border-t border-slate-100">
-              <span className="text-xs text-slate-400">Page {page} of {totalPages} · {usage.total} total calls</span>
-              <div className="flex gap-2">
-                <button onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1} className="px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-200 disabled:opacity-40 hover:bg-slate-50">Prev</button>
-                <button onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page >= totalPages} className="px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-200 disabled:opacity-40 hover:bg-slate-50">Next</button>
-              </div>
-            </div>
+            <Pagination currentPage={page} pageSize={limit} totalRecords={usage.total || 0} onPageChange={setPage} />
           </>
         )}
       </div>

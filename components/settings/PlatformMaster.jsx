@@ -4,6 +4,10 @@ import { Globe, Plus, Loader2, Trash2, Lock, ToggleLeft, ToggleRight, Pencil, X,
 import Swal from "sweetalert2";
 import { platformsService } from "@/lib/services/platformsService";
 import { getStoredUser } from "@/lib/client/auth";
+import ListSearchBox, { matchesSearch } from "../common/ListSearchBox";
+import Pagination from "../common/Pagination";
+import { usePaged } from "@/lib/client/usePaged";
+import { useCanDelete } from "@/lib/client/useCanDelete";
 
 // These fields aren't rows in selling_platform_fields — they're hardcoded
 // straight into components/newDispatch/NewDispatch.jsx's per-platform form
@@ -93,8 +97,10 @@ function ColorSwatchPicker({ value, onPick }) {
 }
 
 export default function PlatformMaster() {
+  const canDelete = useCanDelete("platformMaster");
   const currentUser = getStoredUser();
   const [platforms, setPlatforms] = useState([]);
+  const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState(COLOR_THEMES[0]);
@@ -231,6 +237,8 @@ export default function PlatformMaster() {
     }
   };
 
+  const pg = usePaged(platforms.filter((p) => matchesSearch(search, p.name)), { resetKey: search });
+
   return (
     <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-6">
       <div className="flex items-center gap-4 mb-8">
@@ -273,8 +281,13 @@ export default function PlatformMaster() {
         <div className="p-10 flex justify-center"><Loader2 className="animate-spin text-indigo-600" size={28} /></div>
       ) : (
         <div className="space-y-2">
-          {platforms.map((p) => (
+          <ListSearchBox value={search} onChange={setSearch} placeholder="Search platforms..." />
+          {platforms.length > 0 && !platforms.some((p) => matchesSearch(search, p.name)) && (
+            <div className="text-center py-10 text-slate-400 text-sm">No platforms match your search.</div>
+          )}
+          {pg.rows.map((p, i) => (
             <div key={p.guid} className={`relative flex items-center gap-3 px-4 py-3 rounded-xl border ${p.isActive ? "border-slate-200 bg-white" : "border-slate-100 bg-slate-50 opacity-60"}`}>
+              <span className="w-7 shrink-0 text-right text-xs font-bold text-slate-400 tabular-nums" aria-label="Row number">{pg.offset + i + 1}</span>
               <button
                 type="button"
                 onClick={() => setColorPickerId(colorPickerId === p.guid ? null : p.guid)}
@@ -352,7 +365,7 @@ export default function PlatformMaster() {
                     <Settings2 size={14} />
                   </button>
                 )}
-                {(!p.isSystem || currentUser?.role?.toLowerCase() === "admin" || currentUser?.allow_delete_platformMaster) && (
+                {canDelete && (
                   <button onClick={() => handleDelete(p)} disabled={busyId === p.guid} className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors" title={p.isSystem ? "Delete (built-in)" : "Delete"}>
                     <Trash2 size={14} />
                   </button>
@@ -360,6 +373,7 @@ export default function PlatformMaster() {
               </div>
             </div>
           ))}
+          <div className="mt-3 rounded-xl border border-slate-200 overflow-hidden"><Pagination currentPage={pg.page} pageSize={pg.pageSize} totalRecords={pg.total} onPageChange={pg.setPage} onPageSizeChange={pg.setPageSize} /></div>
         </div>
       )}
 

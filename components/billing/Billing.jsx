@@ -1,4 +1,9 @@
 "use client";
+import { getPrefs } from "@/lib/client/preferences";
+import OrderedVsSent from "@/components/common/OrderedVsSent";
+import OrderStageRemarks from "@/components/common/OrderStageRemarks";
+import { tagChipStyle, tagRowBackground } from "@/lib/client/tagStyle";
+import { installationBillable } from "@/lib/client/installation";
 import React, { useState, useMemo, useEffect } from "react";
 import { format, differenceInDays } from "date-fns";
 import axios from "axios";
@@ -14,21 +19,39 @@ import { platformsService } from "@/lib/services/platformsService";
 import AppearanceModal from "@/components/common/AppearanceModal";
 import { Palette } from "lucide-react";
 import DayFilterSelect from "@/components/common/DayFilterSelect";
+import FilterChips from "@/components/common/FilterChips";
+import EmptyState from "@/components/common/EmptyState";
+import { useDayFilterOptions } from "@/lib/client/dayFilter";
 import { getDayFilterRange, isWithinDayFilter } from "@/lib/client/dayFilter";
 import { toLocalDateStr } from "@/lib/dateUtils";
 import { useToast } from "@/lib/client/ToastContext";
 import { useAppData } from "@/lib/client/AppDataContext";
 import { calculateBatchFinancials, isItemReturned, isItemReplaced, getItemSerial, getOldSerial, safeFormatDate, getAuthHeaders } from "@/components/orderTracking/helpers";
 import { ordersService } from "@/lib/services/ordersService";
-
-// Same bridge OrderDetailModal.jsx uses — opens HP's public warranty lookup
-// for a serial in a new tab, no API call of our own needed.
-function openHpWarrantyBridge(serial) {
-    window.open(`https://support.hp.com/in-en/checkwarranty?serialnumber=${encodeURIComponent(serial)}`, "_blank", "noopener,noreferrer");
-}
+import ChallanModal from "@/components/dispatch/ChallanModal";
+import Pagination from "@/components/common/Pagination";
+import OrderPanel from "@/components/orderPanel/OrderPanel";
+import AccordionSection from "@/components/common/AccordionSection";
+import { useBrandWarranty } from "@/lib/client/brandWarranty";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "";
 
+
+function PendingChip({ label, stats, overdueText }) {
+    const bad = stats.overdue > 0;
+    return (
+        <div className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border shadow-sm ${bad ? "bg-red-50 border-red-200" : "bg-emerald-50 border-emerald-200"}`}
+            title={bad ? `${stats.overdue} ${overdueText} (oldest ${stats.oldest} days)` : undefined}>
+            <AlertTriangle size={14} className={bad ? "text-red-600" : "text-emerald-600"} />
+            <div className="leading-tight">
+                <p className={`text-[10px] uppercase font-bold ${bad ? "text-red-600" : "text-emerald-600"}`}>{label}</p>
+                <p className={`text-sm font-bold ${bad ? "text-red-800" : "text-emerald-800"}`}>
+                    {stats.total} order{stats.total > 1 ? "s" : ""}{bad && <span className="ml-1.5 text-[10px] font-semibold">· {stats.overdue} late</span>}
+                </p>
+            </div>
+        </div>
+    );
+}
 
 export default function Billing({
     models = [],
@@ -48,17 +71,24 @@ export default function Billing({
     const { returns = [] } = useAppData();
     const [activeTab, setActiveTab] = useState("billing");
     const [currentPage, setCurrentPage] = useState(1);
-    const [pageSize, setPageSize] = useState(20);
+    const [pageSize, setPageSize] = useState(25);
     const [searchTerm, setSearchTerm] = useState("");
     const [platformFilter, setPlatformFilter] = useState("All");
     const [platformOptions, setPlatformOptions] = useState([]);
     useEffect(() => { platformsService.getPlatforms().then(setPlatformOptions); }, []);
     const [dayFilter, setDayFilter] = useState(initialDayFilter);
+    // My Preferences > default time filter (a link that carries its own ?day= keeps that)
+    useEffect(() => { const d = getPrefs().dayFilter; if (d && initialDayFilter === "all") setDayFilter(d); }, []); // eslint-disable-line react-hooks/exhaustive-deps
     const [customStart, setCustomStart] = useState(initialCustomStart);
     const [customEnd, setCustomEnd] = useState(initialCustomEnd);
     const dayRange = useMemo(() => getDayFilterRange(dayFilter, customStart, customEnd), [dayFilter, customStart, customEnd]);
+    const dayOptionList = useDayFilterOptions();
+    const anyFilterOn = platformFilter !== "All" || dayFilter !== "all";
+    const clearAllFilters = () => { setPlatformFilter("All"); setDayFilter("all"); setCustomStart(""); setCustomEnd(""); setSearchTerm(""); setCurrentPage(1); };
 
     const canManage = currentUser?.role === 'Admin' || !!currentUser?.allow_edit_billing;
+    // where each brand's warranty can be checked online (Settings > Master > Brand Warranty)
+    const brandWarranty = useBrandWarranty();
 
     // State for Editing Billing Status
     const [editingBatch, setEditingBatch] = useState(null);
@@ -75,6 +105,11 @@ export default function Billing({
 
     // State for Viewing Order Details
     const [viewingOrder, setViewingOrder] = useState(null);
+    // Open/closed state of the dropdown sections in Process Billing
+    const [billSec, setBillSec] = useState({ invoice: true, docs: false, action: false });
+    // Only one section is open at a time: opening one closes the others.
+    const toggleBillSec = (k) => setBillSec((p) => ({ invoice: false, docs: false, action: false, [k]: !p[k] }));
+    const [challanOrderGuid, setChallanOrderGuid] = useState(null); // opens the Challan editor/preview
     // Ordered items per the linked GeM contract (if any) — reference only,
     // shown alongside what was actually dispatched so a deliberate
     // substitution (buyer wanted a different model) stays visible.
@@ -208,14 +243,34 @@ export default function Billing({
         });
     }, [billingDispatches, searchTerm, serials, platformFilter, dayRange]);
 
-    // ✅ NEW: Calculate how many bills are due (older than 2 days in Send for Billing)
-    const dueBillsCount = useMemo(() => {
-        if (!dispatches || !Array.isArray(dispatches)) return 0;
-        return dispatches.filter(d => {
-            if (!d || d.isDeleted || d.status !== "Send for Billing") return false;
-            const refDate = new Date(d.updatedAt || d.dispatchDate || d.createdAt || new Date());
-            return differenceInDays(new Date(), refDate) >= 2;
-        }).length;
+    // Payment pending: orders already delivered whose payment is not recorded yet, and how many of them have waited more than 7 days
+    // since delivery (counted once per order, not per item).
+    const paymentPendingStats = useMemo(() => {
+        const seen = new Map();
+        (Array.isArray(dispatches) ? dispatches : []).forEach((d) => {
+            if (!d || d.isDeleted) return;
+            if (!(d.status === "Payment Pending" || (d.logisticsStatus === "Delivered" && d.status !== "Completed"))) return;
+            const key = d._orderId || d.orderid || d.customerName || d.guid || d.id;
+            const ref = d.deliveredDate || d.lastDeliveryDate || d.updatedAt || d.dispatchDate || d.createdAt;
+            const days = ref ? Math.max(0, differenceInDays(new Date(), new Date(ref))) : 0;
+            if (!seen.has(key) || days > seen.get(key)) seen.set(key, days);
+        });
+        const list = [...seen.values()];
+        return { total: list.length, overdue: list.filter((x) => x > 7).length, oldest: list.length ? Math.max(...list) : 0 };
+    }, [dispatches]);
+
+    // Pending Invoice: orders waiting in "Send for Billing" (counted once per order), how many of them wait more than 2 days, and the oldest.
+    const invoicePendingStats = useMemo(() => {
+        const seen = new Map();
+        (Array.isArray(dispatches) ? dispatches : []).forEach((d) => {
+            if (!d || d.isDeleted || d.status !== "Send for Billing") return;
+            const key = d._orderId || d.orderid || d.customerName || d.guid || d.id;
+            const ref = d.updatedAt || d.dispatchDate || d.createdAt;
+            const days = ref ? Math.max(0, differenceInDays(new Date(), new Date(ref))) : 0;
+            if (!seen.has(key) || days > seen.get(key)) seen.set(key, days);
+        });
+        const list = [...seen.values()];
+        return { total: list.length, overdue: list.filter((x) => x >= 2).length, oldest: list.length ? Math.max(...list) : 0 };
     }, [dispatches]);
 
     // Draft tab — distinct Draft orders that were explicitly sent for
@@ -251,12 +306,12 @@ export default function Billing({
         return groupedBilling.slice(start, start + pageSize);
     }, [groupedBilling, currentPage, pageSize]);
 
-    const totalBillingRevenue = billingDispatches.reduce((sum, d) => sum + (Number(d.sellingPrice) || 0) * (Number(d.quantity) || 1) + Number(d.carePackUpgradePrice || 0), 0);
+    const totalBillingRevenue = billingDispatches.reduce((sum, d) => sum + (Number(d.sellingPrice) || 0) * (Number(d.quantity) || 1) + Number(d.carePackUpgradePrice || 0), 0) + installationBillable(billingDispatches).total;
 
     // ✅ NEW: Calculate batch order value for E-Way Bill validation
     const editingBatchOrderValue = useMemo(() => {
         if (!editingBatch || !Array.isArray(editingBatch)) return 0;
-        return editingBatch.reduce((sum, item) => sum + (Number(item.sellingPrice) || 0) * (Number(item.quantity) || 1) + Number(item.carePackUpgradePrice || 0), 0);
+        return editingBatch.reduce((sum, item) => sum + (Number(item.sellingPrice) || 0) * (Number(item.quantity) || 1) + Number(item.carePackUpgradePrice || 0), 0) + installationBillable(editingBatch).total;
     }, [editingBatch]);
 
     // ✅ NEW: E-Way Bill required if order value > 50,000 and NOT an Amazon/Flipkart batch
@@ -283,6 +338,7 @@ export default function Billing({
     const handleEditClick = (group) => {
         editSessionRef.current += 1;
         setEditingBatch(group);
+        setBillSec({ invoice: true, docs: false, action: false }); // the first section is open each time
         const firstItem = group[0] || {};
 
         setInvoiceDateIsDefault(!firstItem.invoiceDate);
@@ -363,7 +419,7 @@ export default function Billing({
     };
 
     // ✅ NEW: E-Way Bill file change handler with validation
-    const handleEwayBillFileChange = (e) => {
+    const handleEwayBillFileChange = async (e) => {
         const file = e.target.files[0];
         if (file) {
             const allowedTypes = [
@@ -385,6 +441,21 @@ export default function Billing({
             }
         }
         setEditForm(prev => ({ ...prev, ewayBillFile: file || null }));
+        // read the E-Way Bill number from the file (only into an empty field, so a typed number is never replaced)
+        if (file) {
+            setAiParsingEwayBill(true);
+            try {
+                const no = await ordersService.parseEwayBillFile(file);
+                if (no) {
+                    setEditForm(prev => (String(prev.ewayBill || "").trim() ? prev : { ...prev, ewayBill: no }));
+                    toast.success(`E-Way Bill No. ${no} read from the file — check before saving.`);
+                }
+            } catch (err) {
+                console.error("E-Way Bill read failed:", err.message); // a convenience only: the number can be typed
+            } finally {
+                setAiParsingEwayBill(false);
+            }
+        }
     };
 
     // ✅ UPDATED: Save Invoice Logic — with E-Way Bill upload + "Send for Packing"
@@ -399,6 +470,16 @@ export default function Billing({
         }
 
         if (!isDraftBatch && editForm.status === "Send for Packing" && isEwayBillRequired) {
+            if (!String(editForm.ewayBill || "").trim()) {
+                toast.warning(
+                    `E-Way Bill No. is mandatory for orders above ₹50,000.
+` +
+                    `Order Value: ₹${editingBatchOrderValue.toLocaleString("en-IN")}
+` +
+                    `Please enter the E-Way Bill number to proceed.`
+                );
+                return;
+            }
             if (!editForm.ewayBillFile && !editForm.existingEwayBillName) {
                 toast.warning(
                     `E-Way Bill is mandatory for orders above ₹50,000.\n` +
@@ -613,7 +694,7 @@ export default function Billing({
                             <div className="p-1.5 bg-gradient-to-br from-indigo-500 to-blue-600 rounded-lg shadow-md shadow-indigo-500/25">
                                 <Receipt size={14} className="text-white" />
                             </div>
-                            <h1 className="text-xl font-extrabold text-slate-800 tracking-tight">Billing & Accounts</h1>
+                            <h1 className="text-2xl font-extrabold tracking-tight text-slate-800">Billing & Accounts</h1>
                         </div>
                         <p className="text-xs text-slate-500">Manage Invoices and Payment Collection</p>
                     </div>
@@ -636,24 +717,31 @@ export default function Billing({
                             className={`px-4 py-2 rounded-lg text-xs font-bold transition flex items-center gap-2 ${activeTab === "billing" ? "bg-white text-indigo-600 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
                         >
                             <FileText size={14} /> Pending Invoice
+                            {invoicePendingStats.total > 0 && (
+                                <span className={`px-1.5 py-0.5 rounded-full text-[10px] ${invoicePendingStats.overdue > 0 ? "bg-red-100 text-red-700 animate-pulse" : "bg-emerald-100 text-emerald-700"}`}>
+                                    {invoicePendingStats.total}
+                                </span>
+                            )}
                         </button>
                         <button
                             onClick={() => { setActiveTab("payment"); setCurrentPage(1); }}
                             className={`px-4 py-2 rounded-lg text-xs font-bold transition flex items-center gap-2 ${activeTab === "payment" ? "bg-white text-emerald-600 shadow-sm" : "text-slate-500 hover:text-slate-700"}`}
                         >
                             <CreditCard size={14} /> Pending Payment
+                            {paymentPendingStats.total > 0 && (
+                                <span className={`px-1.5 py-0.5 rounded-full text-[10px] ${paymentPendingStats.overdue > 0 ? "bg-red-100 text-red-700 animate-pulse" : "bg-emerald-100 text-emerald-700"}`}>
+                                    {paymentPendingStats.total}
+                                </span>
+                            )}
                         </button>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-3">
-                        {activeTab === "billing" && dueBillsCount > 0 && (
-                            <div className="flex items-center gap-2 bg-yellow-50 px-4 py-2 rounded-xl border border-yellow-200 shadow-sm animate-pulse">
-                                <AlertTriangle size={16} className="text-yellow-600" />
-                                <div>
-                                    <p className="text-[10px] text-yellow-600 uppercase font-bold">Due Bills &gt; 2 Days</p>
-                                    <p className="text-base font-bold text-yellow-800">{dueBillsCount} Orders</p>
-                                </div>
-                            </div>
+                        {activeTab === "billing" && invoicePendingStats.total > 0 && (
+                            <PendingChip label="Invoice pending" stats={invoicePendingStats} overdueText="waiting 2 days or more" />
+                        )}
+                        {activeTab === "payment" && paymentPendingStats.total > 0 && (
+                            <PendingChip label="Payment pending" stats={paymentPendingStats} overdueText="waiting more than 7 days" />
                         )}
                         {activeTab === "draft" && draftPendingBillCount > 0 && (
                             <div className="flex items-center gap-2 bg-amber-50 px-4 py-2 rounded-xl border border-amber-200 shadow-sm animate-pulse">
@@ -704,6 +792,13 @@ export default function Billing({
                     onCustomEndChange={setCustomEnd}
                 />
             </div>
+            <FilterChips
+                onClearAll={clearAllFilters}
+                chips={[
+                    platformFilter !== "All" && { key: "platform", label: "Platform", value: platformFilter, onClear: () => { setPlatformFilter("All"); setCurrentPage(1); } },
+                    dayFilter !== "all" && { key: "date", label: "Date", value: dayFilter === "custom" ? [customStart, customEnd].filter(Boolean).join(" to ") || "Custom" : (dayOptionList.find((o) => o.key === dayFilter)?.label || dayFilter), onClear: () => { setDayFilter("all"); setCustomStart(""); setCustomEnd(""); setCurrentPage(1); } },
+                ].filter(Boolean)}
+            />
 
             {/* TABLE */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -731,21 +826,28 @@ export default function Billing({
                                 <th className="w-40 p-4 text-center">{activeTab === 'draft' ? 'Draft Bill' : 'Action'}</th>
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100">
+                        <tbody key={activeTab} className="ims-fade divide-y divide-slate-100">
                             {currentDispatches.length === 0 ? (
-                                <tr><td colSpan="100" className="p-12 text-center text-sm font-medium text-slate-400">
-                                    {activeTab === 'billing'
-                                        ? 'No pending bills. Check Dispatch to send orders here.'
-                                        : activeTab === 'draft'
-                                            ? 'No draft orders. Create one from Order Processing\'s Draft tab.'
-                                            : 'No pending payments. Ensure orders are marked "Delivered" in Dispatch.'}
+                                <tr><td colSpan="100" className="p-4">
+                                    <EmptyState
+                                        icon={Package}
+                                        title={activeTab === 'billing' ? 'No pending bills' : activeTab === 'draft' ? 'No draft orders' : 'No pending payments'}
+                                        hint={activeTab === 'billing'
+                                            ? 'Check Dispatch to send orders here.'
+                                            : activeTab === 'draft'
+                                                ? 'Create one from Order Processing\'s Draft tab.'
+                                                : 'Ensure orders are marked "Delivered" in Dispatch.'}
+                                        actionLabel={anyFilterOn || searchTerm ? "Clear filters and search" : undefined}
+                                        onAction={clearAllFilters}
+                                    />
                                 </td></tr>
                             ) : (
                                 currentDispatches.map((group, index) => {
                                     const item = group[0];
                                     const isMultiple = group.length > 1;
                                     const { model } = getDetails(item);
-                                    const totalAmount = group.reduce((sum, i) => sum + (Number(i.sellingPrice) || 0) * (Number(i.quantity) || 1) + Number(i.carePackUpgradePrice || 0), 0);
+                                    const installInfo = installationBillable(group); // installation marked "included" is part of the total, shown last
+                                    const totalAmount = group.reduce((sum, i) => sum + (Number(i.sellingPrice) || 0) * (Number(i.quantity) || 1) + Number(i.carePackUpgradePrice || 0), 0) + installInfo.total;
 
                                     // ✅ NEW: Show E-Way Bill indicator for high-value orders
                                     const needsEway = totalAmount > 50000;
@@ -760,7 +862,7 @@ export default function Billing({
                                     return (
                                         <tr 
                                             key={index} 
-                                            style={{ "--row-opacity": intensity ? parseInt(intensity) / 100 : undefined }}
+                                            style={{ "--row-opacity": intensity ? parseInt(intensity) / 100 : undefined, backgroundColor: tagRowBackground(item.tags) }}
                                             className={`transition-colors ${activeTab === 'payment' ? 'hover:bg-emerald-50/30' : isGroupDue ? 'bg-yellow-50/80 hover:bg-yellow-100/80 border-l-4 border-yellow-400' : 'hover:bg-indigo-50/30'} ${colorClass || (item.rowColor && !item.rowColor.includes('|') ? item.rowColor : '')}`}
                                         >
                                             <td className="p-4 text-center text-slate-400 font-medium">
@@ -785,7 +887,7 @@ export default function Billing({
                                                                 {tags.map((t, idx) => (
                                                                     <span 
                                                                         key={idx}
-                                                                        style={{ backgroundColor: t.tagColor + '15', color: t.tagColor, borderColor: t.tagColor + '30' }}
+                                                                        style={tagChipStyle(t)}
                                                                         className="px-1.5 py-0.5 rounded-[4px] text-[9px] font-extrabold uppercase border"
                                                                     >
                                                                         {t.tagName}
@@ -824,7 +926,7 @@ export default function Billing({
                                                                     {tags.map((t, idx) => (
                                                                         <span 
                                                                             key={idx}
-                                                                            style={{ backgroundColor: t.tagColor + '15', color: t.tagColor, borderColor: t.tagColor + '30' }}
+                                                                            style={tagChipStyle(t)}
                                                                             className="px-1.5 py-0.5 rounded-[4px] text-[9px] font-extrabold uppercase border"
                                                                         >
                                                                             {t.tagName}
@@ -842,6 +944,11 @@ export default function Billing({
                                                     <span className="text-xs font-bold text-slate-800">
                                                         ₹{totalAmount.toLocaleString('en-IN')}
                                                     </span>
+                                                    {installInfo.total > 0 && (
+                                                        <span className="text-[9px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                                                            incl. installation ₹{installInfo.total.toLocaleString('en-IN')}
+                                                        </span>
+                                                    )}
                                                     {/* ✅ NEW: E-Way Bill indicator badge */}
                                                     {activeTab === 'billing' && needsEway && (
                                                         <span className="text-[8px] font-bold bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded border border-amber-200 flex items-center gap-0.5">
@@ -904,64 +1011,7 @@ export default function Billing({
                 </div>
 
                 {groupedBilling.length > 0 && (
-                    <div className="bg-slate-50 border-t border-slate-100 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-                        <div className="flex items-center gap-4">
-                            <span className="text-xs text-slate-500 font-medium">
-                                Showing <span className="font-bold text-slate-700">{(currentPage - 1) * pageSize + 1}</span> to <span className="font-bold text-slate-700">{Math.min(currentPage * pageSize, groupedBilling.length)}</span> of <span className="font-bold text-slate-700">{groupedBilling.length}</span> entries
-                            </span>
-                            
-                            <div className="flex items-center gap-2">
-                                <select 
-                                    className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-bold text-slate-600 outline-none focus:border-indigo-400 transition-all cursor-pointer"
-                                    value={pageSize}
-                                    onChange={(e) => {
-                                        setPageSize(Number(e.target.value));
-                                        setCurrentPage(1);
-                                    }}
-                                >
-                                    {[10, 20, 50, 100].map(val => (
-                                        <option key={val} value={val}>{val} per page</option>
-                                    ))}
-                                </select>
-                            </div>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                            <button 
-                                disabled={currentPage === 1}
-                                onClick={() => setCurrentPage(prev => prev - 1)}
-                                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-indigo-600 disabled:opacity-30 disabled:hover:bg-transparent transition-all"
-                            >
-                                <ChevronLeft size={16} />
-                            </button>
-                            
-                            <div className="flex items-center gap-1">
-                                {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
-                                    const pageNum = i + 1;
-                                    return (
-                                        <button
-                                            key={pageNum}
-                                            onClick={() => setCurrentPage(pageNum)}
-                                            className={`w-8 h-8 rounded-lg text-xs font-bold transition-all ${
-                                                currentPage === pageNum ? 'bg-indigo-600 text-white shadow-md shadow-indigo-100' : 'text-slate-600 hover:bg-white hover:text-indigo-600'
-                                            }`}
-                                        >
-                                            {pageNum}
-                                        </button>
-                                    );
-                                })}
-                                {totalPages > 5 && <span className="text-slate-400 px-1">...</span>}
-                            </div>
-
-                            <button 
-                                disabled={currentPage >= totalPages}
-                                onClick={() => setCurrentPage(prev => prev + 1)}
-                                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-indigo-600 disabled:opacity-30 disabled:hover:bg-transparent transition-all"
-                            >
-                                <ChevronRight size={16} />
-                            </button>
-                        </div>
-                    </div>
+                    <Pagination currentPage={currentPage} pageSize={pageSize} totalRecords={groupedBilling.length} onPageChange={setCurrentPage} onPageSizeChange={(n) => { setPageSize(n); setCurrentPage(1); }} />
                 )}
             </div>
 
@@ -980,13 +1030,16 @@ export default function Billing({
                             <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2.5 flex items-center justify-between">
                                 <span className="text-xs font-bold text-slate-500 uppercase">Billing Amount</span>
                                 <span className="text-sm font-extrabold text-slate-700">
-                                    ₹{paymentBatch.reduce((sum, item) => sum + (Number(item.sellingPrice) || 0) * (Number(item.quantity) || 1) + Number(item.carePackUpgradePrice || 0), 0).toLocaleString("en-IN")}
+                                    ₹{(paymentBatch.reduce((sum, item) => sum + (Number(item.sellingPrice) || 0) * (Number(item.quantity) || 1) + Number(item.carePackUpgradePrice || 0), 0) + installationBillable(paymentBatch).total).toLocaleString("en-IN")}
                                 </span>
                             </div>
+                            {installationBillable(paymentBatch).total > 0 && (
+                                <p className="-mt-3 text-[11px] font-semibold text-emerald-700">Includes installation ₹{installationBillable(paymentBatch).total.toLocaleString("en-IN")} (shown last).</p>
+                            )}
                             <div className="grid grid-cols-2 gap-4">
                                 <div>
-                                    <label className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1">Payment Received Date <span className="text-red-500">*</span></label>
-                                    <input type="date" required className="w-full border p-2.5 rounded-lg mt-1 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" value={paymentForm.paymentDate} onChange={(e) => setPaymentForm({ ...paymentForm, paymentDate: e.target.value })} />
+                                    <label className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1">Payment Received Date <span className="text-[10px] font-semibold normal-case text-slate-400">(optional)</span></label>
+                                    <input type="date" className="w-full border p-2.5 rounded-lg mt-1 text-sm focus:ring-2 focus:ring-emerald-500 outline-none" value={paymentForm.paymentDate} onChange={(e) => setPaymentForm({ ...paymentForm, paymentDate: e.target.value })} />
                                 </div>
                                 <div>
                                     <label className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1">Payment Type <span className="text-red-500">*</span></label>
@@ -1115,6 +1168,10 @@ export default function Billing({
                                             </div>
                                         </div>
                                     )}
+                                    <div className="mb-8">
+                                        {/* What the buyer ordered (GeM contract) next to what is being sent */}
+                                        <OrderedVsSent orderid={details.orderid} bid={details.bidNumber} items={viewingOrder} />
+                                    </div>
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-6 mb-8">
                                         <div className="space-y-4">
                                             <h4 className="text-xs font-bold text-indigo-600 uppercase tracking-wider mb-2 flex items-center gap-1">
@@ -1247,6 +1304,18 @@ export default function Billing({
                                                         <Phone size={12} /> {details.contactNumber || "-"}
                                                     </p>
                                                 </div>
+                                                {!isGeM && (
+                                                    <>
+                                                        <div>
+                                                            <p className="text-[10px] text-slate-400 font-bold uppercase">Alt. Contact No.</p>
+                                                            <p className="text-sm font-medium text-slate-700">{details.altContactNumber || "-"}</p>
+                                                        </div>
+                                                        <div>
+                                                            <p className="text-[10px] text-slate-400 font-bold uppercase">Email</p>
+                                                            <p className="text-xs font-medium text-indigo-600 break-all flex items-center gap-1"><Mail size={10} /> {details.buyerEmail || details.consigneeEmail || "-"}</p>
+                                                        </div>
+                                                    </>
+                                                )}
                                                 {details.invoiceFilename && (
                                                     <div className="col-span-2 pt-2 border-t border-slate-100">
                                                         <p className="text-[10px] text-slate-400 font-bold uppercase mb-1">Invoice Document</p>
@@ -1257,6 +1326,43 @@ export default function Billing({
                                                             <FileText size={14} />
                                                             {details.invoiceFilename} <Download size={10} />
                                                         </button>
+                                                    </div>
+                                                )}
+                                                {/* The rest of what was filled in at billing time, so an order sent back from Dispatch shows it all again */}
+                                                {String(details.orderRemarks || "").startsWith("Sent back from Dispatch") && (
+                                                    <div className="col-span-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg">
+                                                        <p className="text-[10px] text-amber-700 font-bold uppercase mb-0.5">Sent back reason</p>
+                                                        <p className="text-xs font-medium text-amber-900">{String(details.orderRemarks).replace(/^Sent back from Dispatch:\s*/, "")}</p>
+                                                    </div>
+                                                )}
+                                                {(details.ewayBillNumber || details.ewayBillFilename) && (
+                                                    <div className="col-span-2 pt-2 border-t border-slate-100">
+                                                        <p className="text-[10px] text-slate-400 font-bold uppercase mb-1">E-Way Bill</p>
+                                                        {details.ewayBillNumber && <p className="text-sm font-mono font-bold text-slate-700">{details.ewayBillNumber}</p>}
+                                                        {details.ewayBillFilename && (
+                                                            <button onClick={() => handleDownloadContract(details.ewayBillFilename)} className="mt-1 flex items-center gap-2 text-xs font-bold text-indigo-600 hover:underline">
+                                                                <FileText size={14} /> {details.ewayBillFilename} <Download size={10} />
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                )}
+                                                <OrderStageRemarks key={details._orderId || details.guid} order={details} field="billing" onSaved={() => onRefresh && onRefresh()} />
+                                                {isGeM && (
+                                                    <div>
+                                                        <p className="text-[10px] text-slate-400 font-bold uppercase">Uploaded on GeM</p>
+                                                        <p className={"text-sm font-bold " + (details.gemBillUploaded === "Yes" ? "text-emerald-600" : "text-slate-500")}>{details.gemBillUploaded === "Yes" ? "Yes" : "No"}</p>
+                                                    </div>
+                                                )}
+                                                {(details.documents || []).filter((d) => d?.filename && d.filename !== details.invoiceFilename && d.filename !== details.ewayBillFilename).length > 0 && (
+                                                    <div className="col-span-2 pt-2 border-t border-slate-100">
+                                                        <p className="text-[10px] text-slate-400 font-bold uppercase mb-1">Other documents</p>
+                                                        <div className="space-y-1">
+                                                            {details.documents.filter((d) => d?.filename && d.filename !== details.invoiceFilename && d.filename !== details.ewayBillFilename).map((d, i) => (
+                                                                <button key={i} onClick={() => handleDownloadContract(d.filename)} className="flex items-center gap-2 text-xs font-bold text-indigo-600 hover:underline">
+                                                                    <FileText size={14} /> {d.docType ? d.docType + ": " : ""}{d.filename} <Download size={10} />
+                                                                </button>
+                                                            ))}
+                                                        </div>
                                                     </div>
                                                 )}
                                                 {isGeM && (
@@ -1326,7 +1432,7 @@ export default function Billing({
                                         {(() => {
                                             const details = viewingOrder[0];
                                             const financials = calculateBatchFinancials(viewingOrder, returns);
-                                            const hpSerials = viewingOrder.map((item) => getItemSerial(item)).filter((s) => s && s !== "N/A");
+                                            const warrantyChecks = viewingOrder.map((item) => ({ serial: getItemSerial(item), brand: item.companyName })).filter((x) => x.serial && x.serial !== "N/A" && brandWarranty.ruleFor(x.brand));
                                             return (
                                                 <>
                                                     {financials.activeCount > 0 && financials.returnedCount > 0 && (
@@ -1342,14 +1448,14 @@ export default function Billing({
                                                             <RefreshCw size={8} />{financials.replacedCount} Replaced
                                                         </span>
                                                     )}
-                                                    {hpSerials.length >= 2 && (
+                                                    {warrantyChecks.length >= 2 && (
                                                         <button
                                                             type="button"
-                                                            onClick={() => hpSerials.forEach((serial, i) => setTimeout(() => openHpWarrantyBridge(serial), i * 500))}
+                                                            onClick={() => warrantyChecks.forEach((x, i) => setTimeout(() => brandWarranty.open(x.brand, x.serial), i * 500))}
                                                             className="flex items-center gap-1 text-[10px] font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2 py-0.5 rounded transition-colors"
-                                                            title={`Check HP Warranty for all ${hpSerials.length} serial numbers`}
+                                                            title={`Check the warranty of all ${warrantyChecks.length} serial numbers`}
                                                         >
-                                                            <ExternalLink size={9} /> Check All HP ({hpSerials.length})
+                                                            <ExternalLink size={9} /> Check all warranty ({warrantyChecks.length})
                                                         </button>
                                                     )}
                                                 </>
@@ -1385,14 +1491,14 @@ export default function Billing({
                                                         <td className="px-4 py-3 text-center font-bold text-slate-600">{item.quantity || 1}</td>
                                                         <td className="px-4 py-3 font-mono text-slate-600">
                                                             {serial}
-                                                            {itemSerial && itemSerial !== "N/A" && (
+                                                            {itemSerial && itemSerial !== "N/A" && brandWarranty.ruleFor(item.companyName) && (
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => openHpWarrantyBridge(itemSerial)}
+                                                                    onClick={() => brandWarranty.open(item.companyName, itemSerial)}
                                                                     className="mt-0.5 flex items-center gap-0.5 w-fit text-[9px] font-bold text-blue-600 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-1.5 py-0.5 rounded transition-colors"
-                                                                    title={`Check HP Warranty for ${itemSerial}`}
+                                                                    title={`Check ${item.companyName} warranty for ${itemSerial}`}
                                                                 >
-                                                                    <ExternalLink size={8} /> HP Warranty
+                                                                    <ExternalLink size={8} /> {item.companyName} Warranty
                                                                 </button>
                                                             )}
                                                             {replaced && (
@@ -1469,7 +1575,10 @@ export default function Billing({
                             </div>
                         </div>
 
-                        <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end">
+                        <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-3">
+                            <button onClick={() => setChallanOrderGuid(viewingOrder[0]._orderId || viewingOrder[0].orderId)} className="px-6 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-sm transition inline-flex items-center gap-2">
+                                <FileText size={14} /> Challan
+                            </button>
                             <button onClick={() => setViewingOrder(null)} className="px-6 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold rounded-xl text-sm transition">
                                 Close
                             </button>
@@ -1482,8 +1591,14 @@ export default function Billing({
             {/* ✅ UPDATED: EDIT INVOICE MODAL — WITH E-WAY BILL + SEND FOR PACKING */}
             {/* ================================================================ */}
             {editingBatch && (
-                <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
-                    <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl my-8">
+                <OrderPanel
+                    group={editingBatch}
+                    initialTab="billing"
+                    wide
+                    onDownload={handleDownloadContract}
+                    onClose={closeEditModal}
+                    billingContent={
+                    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm">
 
                         {/* Modal Header */}
                         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
@@ -1498,25 +1613,23 @@ export default function Billing({
                                     </p>
                                 </div>
                             </div>
-                            <button type="button" onClick={closeEditModal} className="p-1.5 hover:bg-slate-100 rounded-lg transition">
-                                <X size={16} className="text-slate-400" />
-                            </button>
+                            {/* no close button here: the panel around this form has its own X (top right) */}
                         </div>
 
                         {/* E-Way Bill required banner */}
                         {isEwayBillRequired && (
                             <div className="mx-5 mt-4 flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2.5">
                                 <AlertTriangle size={14} className="text-amber-500 shrink-0" />
-                                <p className="text-xs font-semibold text-amber-700">E-Way Bill required — order value above ₹50,000</p>
+                                <p className="text-xs font-semibold text-amber-700">E-Way Bill number and document required — order value above ₹50,000</p>
                             </div>
                         )}
 
-                        <form onSubmit={handleSaveEdit}>
+                        <form onSubmit={handleSaveEdit} onInvalidCapture={() => setBillSec({ invoice: true, docs: true, action: true })}>
                             <div className="px-5 pt-4 pb-5 space-y-4">
 
                                 {/* ── Invoice Details ── */}
+                                <AccordionSection icon={FileText} title="Invoice details" summary={editForm.invoiceNo ? `${editForm.invoiceNo} · ${editForm.invoiceDate || ""}` : ""} required open={billSec.invoice} onToggle={() => toggleBillSec("invoice")}>
                                 <div>
-                                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">Invoice Details</p>
                                     <div className="grid grid-cols-2 gap-3">
                                         <div>
                                             <label className="text-xs font-semibold text-slate-600 mb-1 flex items-center gap-1">
@@ -1548,9 +1661,10 @@ export default function Billing({
                                         {!editingBatchIsMarketplace && (<>
                                             <div>
                                                 <label className="text-xs font-semibold text-slate-600 mb-1 flex items-center gap-1">
-                                                    <Link size={11} /> E-Way Bill No. <span className="text-slate-400 font-normal">(opt.)</span>
+                                                    <Link size={11} /> E-Way Bill No. {isEwayBillRequired && editForm.status === "Send for Packing" ? <span className="text-red-500">*</span> : <span className="text-slate-400 font-normal">{isEwayBillRequired ? "(needed to send for packing)" : "(opt.)"}</span>}
                                                 </label>
                                                 <input
+                                                    required={isEwayBillRequired && editForm.status === "Send for Packing"}
                                                     className="w-full border border-slate-200 px-3 py-2 rounded-lg text-sm focus:ring-2 focus:ring-indigo-400 outline-none font-mono uppercase placeholder:normal-case"
                                                     placeholder="EWAY-XXXXX"
                                                     value={editForm.ewayBill}
@@ -1573,10 +1687,11 @@ export default function Billing({
                                         </>)}
                                     </div>
                                 </div>
+                                </AccordionSection>
 
                                 {/* ── Documents ── */}
+                                <AccordionSection icon={UploadCloud} title="Documents" summary={[(editForm.invoiceFile || editForm.existingInvoice) && "Invoice", (editForm.ewayBillFile || editForm.existingEwayBillName) && "E-way bill", (editForm.challanFile || editForm.existingChallan) && "Challan"].filter(Boolean).join(", ")} required={isEwayBillRequired} open={billSec.docs} onToggle={() => toggleBillSec("docs")}>
                                 <div>
-                                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2">Documents</p>
                                     <div className="flex gap-2">
 
                                         {/* Invoice Upload */}
@@ -1787,8 +1902,10 @@ export default function Billing({
                                         })()}
                                     </div>
                                 </div>
+                                </AccordionSection>
 
                                 {/* ── Final Action ── */}
+                                <AccordionSection icon={Package} title="Status & next step" summary={editForm.status || ""} open={billSec.action} onToggle={() => toggleBillSec("action")}>
                                 {isDraftBatch ? (
                                     <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5">
                                         <FileText size={14} className="text-slate-400 shrink-0" />
@@ -1828,6 +1945,7 @@ export default function Billing({
                                     )}
                                 </div>
                                 )}
+                                </AccordionSection>
                             </div>
 
                             {/* Modal Footer */}
@@ -1845,8 +1963,10 @@ export default function Billing({
                             </div>
                         </form>
                     </div>
-                </div>
+                    }
+                />
             )}
+            {challanOrderGuid && <ChallanModal orderGuid={challanOrderGuid} orderLabel={viewingOrder?.[0]?.customerName || viewingOrder?.[0]?.customer || ""} onClose={() => setChallanOrderGuid(null)} />}
             <AppearanceModal 
                 isOpen={appearanceModalOpen} 
                 onClose={() => setAppearanceModalOpen(false)} 
@@ -1854,6 +1974,7 @@ export default function Billing({
                 type="dispatch" 
                 onUpdated={onRefresh} 
             />
+
         </div>
     );
 }

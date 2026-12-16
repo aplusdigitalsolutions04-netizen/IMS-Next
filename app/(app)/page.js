@@ -1,15 +1,16 @@
 "use client";
+import { getPrefs } from "@/lib/client/preferences";
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Swal from "sweetalert2";
 import {
-  Printer, Package, Truck, CheckCircle2, AlertTriangle, TrendingUp,
+  Printer, Package, Truck, TrendingUp,
   RotateCcw, AlertOctagon, Search, X, Banknote, Coins,
-  XCircle, Sparkles, ArrowUpRight, ArrowDownRight,
+  XCircle, Sparkles,
   FileText, Receipt, Warehouse, Flame, ArrowDownCircle, ShoppingCart, Loader2
 } from "lucide-react";
-import { BarChart, Bar, LineChart, Line, PieChart, Pie, Legend, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from "recharts";
+import { BarChart, Bar, AreaChart, Area, LineChart, Line, PieChart, Pie, Legend, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from "recharts";
 import { format } from "date-fns";
 import { getStoredUser } from "@/lib/client/auth";
 import { hasPermission } from "@/lib/client/rbac";
@@ -18,11 +19,16 @@ import { useCompany } from "@/lib/client/CompanyContext";
 import { inventoryService } from "@/lib/services/inventoryService";
 import { printerService } from "@/lib/services/api";
 import { legacyApi } from "@/lib/client/http";
-import { buildDayFilterQuery } from "@/lib/client/dayFilter";
+import { buildDayFilterQuery, getDayFilterRange, useDayFilterOptions } from "@/lib/client/dayFilter";
 import { platformsService } from "@/lib/services/platformsService";
 import MyTasksWidget from "@/components/tasks/MyTasksWidget";
+import ContractWorkflowWidget from "@/components/contractWorkflow/ContractWorkflowWidget";
 import ContractGroupsWidget from "@/components/contractGroups/ContractGroupsWidget";
+import ShopifyWidget from "@/components/shopify/ShopifyWidget";
 import MailWidget from "@/components/mail/MailWidget";
+import KpiCard from "@/components/dashboard/KpiCard";
+import { dashboardBannerService } from "@/lib/services/dashboardBannerService";
+import { WelcomeBanner, PlatformOrdersCard, ActiveOrdersCard, QuickActionsCard, RecentOrdersCard } from "@/components/dashboard/DashboardExtras";
 
 // Full port of Frontend4/src/components/dashboard/Dashboard.jsx. models/serials/
 // dispatches/returns now come from AppDataContext (app/(app)/layout.jsx) instead
@@ -30,6 +36,7 @@ import MailWidget from "@/components/mail/MailWidget";
 // route names AdminLayout used, so this keeps working as each page lands. See
 // [[ims-next-migration]].
 
+const CATEGORY_COLORS = ["#0ea5e9", "#6366f1", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899", "#14b8a6", "#f97316", "#64748b"];
 const COLORS = ["#6366f1", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899"];
 
 // Fallback used only until the real list loads from the Platform Master
@@ -44,16 +51,6 @@ function normalizePlatform(firmName) {
   if (val === "amazon") return "Amazon";
   return "Other";
 }
-
-const DAY_FILTER_OPTIONS = [
-  { key: "today", label: "Today" },
-  { key: "yesterday", label: "Yesterday" },
-  { key: "last7", label: "Last 7 Days" },
-  { key: "last30", label: "Last 30 Days" },
-  { key: "last60", label: "Last 60 Days" },
-  { key: "last365", label: "Last 1 Year" },
-  { key: "custom", label: "Custom" },
-];
 
 // Indian financial year: 1 Apr (yr) — 31 Mar (yr+1).
 function getCurrentFYStartYear() {
@@ -76,53 +73,6 @@ function getFYRange(startYearKey) {
   return { start, end };
 }
 
-function getDayFilterRange(key, customStart, customEnd) {
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  const end = new Date();
-  end.setHours(23, 59, 59, 999);
-
-  switch (key) {
-    case "yesterday":
-      start.setDate(start.getDate() - 1);
-      end.setDate(end.getDate() - 1);
-      break;
-    case "last7":
-      start.setDate(start.getDate() - 6);
-      break;
-    case "last30":
-      start.setDate(start.getDate() - 29);
-      break;
-    case "last60":
-      start.setDate(start.getDate() - 59);
-      break;
-    case "last365":
-      start.setDate(start.getDate() - 364);
-      break;
-    case "custom": {
-      if (customStart) {
-        const s = new Date(customStart);
-        if (!Number.isNaN(s.getTime())) {
-          s.setHours(0, 0, 0, 0);
-          start.setTime(s.getTime());
-        }
-      }
-      if (customEnd) {
-        const e = new Date(customEnd);
-        if (!Number.isNaN(e.getTime())) {
-          e.setHours(23, 59, 59, 999);
-          end.setTime(e.getTime());
-        }
-      }
-      break;
-    }
-    case "today":
-    default:
-      break;
-  }
-  return { start, end };
-}
-
 export default function DashboardPage() {
   const router = useRouter();
   const { models: ownModels, serials: ownSerials, dispatches: ownDispatches, returns: ownReturns } = useAppData();
@@ -136,9 +86,14 @@ export default function DashboardPage() {
   const isAdmin = userRole === "Admin";
 
   const canSeeAllCompanies = userRole === "Admin";
+  const allCompaniesView = canSeeAllCompanies && dashboardFilter === "all";
   const [filteredData, setFilteredData] = useState(null);
   const [filterLoading, setFilterLoading] = useState(false);
   const [allPlatformOptions, setAllPlatformOptions] = useState(DEFAULT_PLATFORM_OPTIONS);
+
+  useEffect(() => {
+    dashboardBannerService.get().then((r) => setBanner({ filename: r?.filename || null, title: r?.title || "", subtitle: r?.subtitle || "", sections: r?.sections || null, quickActions: r?.quickActions || null })).catch(() => {});
+  }, []);
 
   useEffect(() => {
     platformsService.getPlatforms().then((rows) => {
@@ -185,6 +140,8 @@ export default function DashboardPage() {
   const [categoryMasterList, setCategoryMasterList] = useState([]);
   const [platformFilter, setPlatformFilter] = useState("Overall");
   const [dayFilter, setDayFilter] = useState("today");
+  // My Preferences > default time filter
+  useEffect(() => { const d = getPrefs().dayFilter; if (d) setDayFilter(d); }, []);
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [showStockModal, setShowStockModal] = useState(false);
@@ -193,14 +150,17 @@ export default function DashboardPage() {
   const [todayStockIn, setTodayStockIn] = useState(0);
   const [fyFilter, setFyFilter] = useState(String(getCurrentFYStartYear()));
   const [stockAvailableSummary, setStockAvailableSummary] = useState(null);
+  const [banner, setBanner] = useState({ filename: null, title: "", subtitle: "", sections: null, quickActions: null });
   const [selectedSalesMonth, setSelectedSalesMonth] = useState(null); // {year, monthIndex, label} — drill-down for the Sales chart
 
   const fyOptions = buildFYOptions();
   const { start: fyStart, end: fyEnd } = getFYRange(fyFilter);
   const fyLabel = fyOptions.find((o) => o.key === fyFilter)?.label || "";
 
-  const { start: periodStart, end: periodEnd } = getDayFilterRange(dayFilter, customStart, customEnd);
-  const periodLabel = DAY_FILTER_OPTIONS.find((o) => o.key === dayFilter)?.label || "Today";
+  // the time filter options are the ones saved in Settings > Time Filter ("All time" has no start, so it starts far back)
+  const dayOptions = useDayFilterOptions();
+  const { start: periodStart, end: periodEnd } = getDayFilterRange(dayFilter, customStart, customEnd) || { start: new Date(2000, 0, 1), end: (() => { const e = new Date(); e.setHours(23, 59, 59, 999); return e; })() };
+  const periodLabel = dayOptions.find((o) => o.key === dayFilter)?.label || "Today";
 
   useEffect(() => {
     if (allowedPlatforms && !PLATFORM_OPTIONS.includes(platformFilter)) setPlatformFilter("Overall");
@@ -214,7 +174,7 @@ export default function DashboardPage() {
         return;
       }
       try {
-        const response = await inventoryService.getCurrentStock({ limit: 1 });
+        const response = await inventoryService.getCurrentStock({ limit: 1, ...(allCompaniesView ? { companyGuid: "all" } : {}) });
         setStationeryStockValue(Number(response.totalValue) || 0);
       } catch (error) {
         console.error("Failed to fetch stationery stock value:", error);
@@ -224,7 +184,7 @@ export default function DashboardPage() {
     };
     fetchStationeryValue();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [allCompaniesView, activeCompany?.guid]);
 
   // Re-fetch whenever the active company changes — this list is scoped
   // server-side to the session's companyGuid, so switching companies must
@@ -255,15 +215,13 @@ export default function DashboardPage() {
   // "Serials" permission (see app/api/dashboard/stock-summary/route.js).
   useEffect(() => {
     printerService
-      .getStockSummary({ fyStart: fyStart.toISOString(), fyEnd: fyEnd.toISOString() })
+      .getStockSummary({ fyStart: fyStart.toISOString(), fyEnd: fyEnd.toISOString(), companyGuid: allCompaniesView ? "all" : undefined })
       .then((res) => setStockAvailableSummary(res))
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fyFilter, activeCompany?.guid]);
+  }, [fyFilter, activeCompany?.guid, allCompaniesView]);
 
   /* ================= CALCULATIONS ================= */
-  const LOW_STOCK_THRESHOLD = 3;
-
   const activeDispatches = dispatches.filter(
     (d) => !d.isDeleted && (platformFilter === "Overall" || normalizePlatform(d.firmName) === platformFilter)
   );
@@ -291,8 +249,6 @@ export default function DashboardPage() {
 
   const chartData = [...allModelsStock].sort((a, b) => b.stock - a.stock).slice(0, 10);
 
-  const lowStockModels = allModelsStock.filter((m) => m.stock < LOW_STOCK_THRESHOLD);
-
   // Available stock grouped by category — driven by the same top Category filter
   // (no separate dropdown): "All" shows every category, a specific pick narrows
   // categoryFilteredModels down to just that one.
@@ -302,6 +258,7 @@ export default function DashboardPage() {
     const stockCount = serials.filter((s) => s.modelId === m.id && s.status === "Available").length;
     categoryStockMap[cat] = (categoryStockMap[cat] || 0) + stockCount;
   });
+  const categoryStockTotal = Object.values(categoryStockMap).reduce((sum, n) => sum + n, 0);
   const categoryStockData = Object.entries(categoryStockMap)
     .map(([name, stock]) => ({ name, stock }))
     .sort((a, b) => b.stock - a.stock)
@@ -496,6 +453,83 @@ export default function DashboardPage() {
   const godownTotal = godownData.reduce((s, x) => s + x.count, 0) || 1;
   const GODOWN_COLORS = ["#6366f1", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899", "#06b6d4"];
 
+  // ---- extra blocks: platform split, order stages, recent orders, quick actions ----
+  const orderKeyOf = (d) => d.customerName || d.customer || d.bidNumber || d.id;
+  // The same orders the "Orders" figure counts: entered in this financial year (createdAt, not dispatchDate: an order entered this year
+  // but dispatched next year, or the other way round, must not drop out of one count and stay in the other), and the same category filter.
+  const fyOrderBase = activeDispatches.filter((d) => inFY(d.createdAt) && modelCategoryMatches(d.serialGuid || d.serialNumberId));
+  const platformOrderMap = {};
+  fyOrderBase.forEach((d) => {
+    const p = d.firmName || d.platform || "Other";
+    (platformOrderMap[p] = platformOrderMap[p] || new Set()).add(orderKeyOf(d));
+  });
+  const platformOrderData = Object.entries(platformOrderMap)
+    .map(([name, set]) => ({ name, count: set.size }))
+    .sort((a, b) => b.count - a.count);
+  const platformOrderTotal = platformOrderData.reduce((sum, x) => sum + x.count, 0);
+
+  const SKIP_STAGE = ["Draft", "Order On Hold", "Order Not Confirmed", "Order Cancelled", "Cancelled"];
+  const stageOrders = new Map();
+  fyOrderBase.forEach((d) => {
+    if (!stageOrders.has(orderKeyOf(d))) stageOrders.set(orderKeyOf(d), d);
+  });
+  const stageCounts = { processing: 0, dispatched: 0, delivered: 0, completed: 0 };
+  stageOrders.forEach((d) => {
+    if (SKIP_STAGE.includes(d.status)) return;
+    if (d.status === "Completed") stageCounts.completed++;
+    else if (d.logisticsStatus === "Delivered" || d.status === "Delivered") stageCounts.delivered++;
+    else if (NOT_YET_IN_DISPATCH_TAB.includes(d.status) || !d.dispatchDate) stageCounts.processing++;
+    else stageCounts.dispatched++;
+  });
+  const orderStages = [
+    { key: "processing", label: "Processing", count: stageCounts.processing },
+    { key: "dispatched", label: "Dispatched", count: stageCounts.dispatched },
+    { key: "delivered", label: "Delivered", count: stageCounts.delivered },
+    { key: "completed", label: "Completed", count: stageCounts.completed },
+  ];
+  const orderStagesTotal = orderStages.reduce((sum, x) => sum + x.count, 0);
+
+  const recentOrderMap = new Map();
+  [...activeDispatches]
+    .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
+    .forEach((d) => {
+      const k = orderKeyOf(d);
+      const row = recentOrderMap.get(k);
+      if (row) {
+        row.items += 1;
+        row.amount += Number(d.sellingPrice) || 0;
+      } else if (recentOrderMap.size < 6) {
+        const when = new Date(d.createdAt);
+        recentOrderMap.set(k, {
+          key: String(k),
+          order: d.customerName || d.customer || d.orderid || String(d.id || ""),
+          platform: d.firmName || d.platform || "—",
+          customer: d.consigneeName || "—",
+          items: 1,
+          amount: Number(d.sellingPrice) || 0,
+          status: d.status,
+          date: Number.isNaN(when.getTime()) ? "—" : format(when, "dd MMM yyyy"),
+        });
+      }
+    });
+  const recentOrders = Array.from(recentOrderMap.values());
+
+  // What shows is chosen in Settings > Dashboard Photo (null = everything, as before); a person still only sees what their role allows.
+  const secOn = (k) => banner.sections?.[k] !== false;
+  const quickActions = [
+    { href: "/newDispatch", label: "Create Order", icon: "create", tone: "indigo", perm: "dispatch" },
+    { href: "/stockIn", label: "Stock In", icon: "stockIn", tone: "emerald", perm: "stat_stock_in" },
+    { href: "/godownTransfer", label: "Godown Transfer", icon: "transfer", tone: "sky", perm: "godownTransfer" },
+    { href: "/stockTransferSent", label: "Company Transfer", icon: "companyTransfer", tone: "violet", perm: "stockTransfer" },
+    { href: "/warranty", label: "Warranty Certificate", icon: "warranty", tone: "rose", perm: "warranty" },
+  ].filter((a) => hasPermission(currentUser, a.perm) && (!banner.quickActions || banner.quickActions.includes(a.icon)));
+  const showOrderBlocks = hasPermission(currentUser, "dash_orders");
+  const showPlatformBlock = showOrderBlocks && secOn("platformOrders");
+  const showStagesBlock = showOrderBlocks && secOn("orderStages");
+  const showQuickBlock = secOn("quickActions") && quickActions.length > 0;
+  const showRecentBlock = showOrderBlocks && secOn("recentOrders");
+  const welcomeName = currentUser?.fullName || currentUser?.name || currentUser?.username || "there";
+
   const CustomTooltip = ({ active, payload, label }) => {
     if (active && payload && payload.length) {
       return (
@@ -510,6 +544,12 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-5 relative">
+      <WelcomeBanner
+        name={welcomeName}
+        title={banner.title}
+        subtitle={banner.subtitle || "Here's a quick overview of your inventory, orders and stock."}
+        imageUrl={dashboardBannerService.urlFor(banner.filename)}
+      />
       <div className="relative">
         <div className="absolute -top-4 -left-4 w-48 h-48 bg-gradient-to-br from-indigo-500/10 to-purple-500/10 rounded-full blur-3xl -z-10" />
 
@@ -533,7 +573,7 @@ export default function DashboardPage() {
               onChange={(e) => setDayFilter(e.target.value)}
               className="text-xs font-semibold text-slate-600 bg-white border border-slate-200 shadow-sm rounded-xl px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-200 cursor-pointer w-fit"
             >
-              {DAY_FILTER_OPTIONS.map((opt) => (
+              {dayOptions.map((opt) => (
                 <option key={opt.key} value={opt.key}>{opt.label}</option>
               ))}
             </select>
@@ -581,299 +621,66 @@ export default function DashboardPage() {
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         {hasPermission(currentUser, "dash_orders") && (
-        <div
-          onClick={() => onNavigate("orderTracking")}
-          className="group relative bg-white rounded-xl px-3 py-2.5 border border-slate-200/60 shadow-sm hover:shadow-md hover:shadow-indigo-500/10 transition-all cursor-pointer overflow-hidden flex items-center gap-3"
-        >
-          <div className="p-1.5 bg-gradient-to-br from-indigo-500 to-indigo-600 rounded-lg shadow-sm shadow-indigo-500/30 shrink-0">
-            <Receipt size={14} className="text-white" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide">Orders · {periodLabel}</p>
-            <h3 className="text-lg font-extrabold text-slate-800 leading-tight">{orderCount}</h3>
-            {showFinancials && <p className="text-[10px] font-bold text-indigo-600">₹{orderValue.toLocaleString("en-IN")}</p>}
-          </div>
-          <ArrowUpRight size={13} className="text-slate-300 group-hover:text-indigo-500 shrink-0 transition-all" />
-        </div>
+          <KpiCard index={0} tone="indigo" icon={Receipt} label={`Orders · ${periodLabel}`} value={orderCount}
+            sub={showFinancials ? `₹${orderValue.toLocaleString("en-IN")}` : undefined} onClick={() => onNavigate("orderTracking")} />
         )}
 
         {showOpsCards && hasPermission(currentUser, "dash_dispatch") && (
-          <div
-            onClick={() => onNavigate("dispatch")}
-            className="group relative bg-white rounded-xl px-3 py-2.5 border border-slate-200/60 shadow-sm hover:shadow-md hover:shadow-amber-500/10 transition-all cursor-pointer overflow-hidden flex items-center gap-3"
-          >
-            <div className="p-1.5 bg-gradient-to-br from-amber-500 to-orange-500 rounded-lg shadow-sm shadow-amber-500/30 shrink-0">
-              <Truck size={14} className="text-white" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide">Dispatched · {periodLabel}</p>
-              <h3 className="text-lg font-extrabold text-slate-800 leading-tight">{todayDispatches}</h3>
-            </div>
-            <ArrowUpRight size={13} className="text-slate-300 group-hover:text-amber-500 shrink-0 transition-all" />
-          </div>
+          <KpiCard index={1} tone="amber" icon={Truck} label={`Dispatched · ${periodLabel}`} value={todayDispatches} onClick={() => onNavigate("dispatch")} />
         )}
 
         {showOpsCards && hasPermission(currentUser, "dash_returns") && (
-          <div
-            onClick={() => onNavigate("returns")}
-            className="group relative bg-white rounded-xl px-3 py-2.5 border border-slate-200/60 shadow-sm hover:shadow-md hover:shadow-orange-500/10 transition-all cursor-pointer overflow-hidden flex items-center gap-3"
-          >
-            <div className="p-1.5 bg-gradient-to-br from-orange-500 to-red-500 rounded-lg shadow-sm shadow-orange-500/30 shrink-0">
-              <RotateCcw size={14} className="text-white" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide">Returns · {periodLabel}</p>
-              <h3 className="text-lg font-extrabold text-slate-800 leading-tight">{todayReturns}</h3>
-            </div>
-            <ArrowUpRight size={13} className="text-slate-300 group-hover:text-orange-500 shrink-0 transition-all" />
-          </div>
+          <KpiCard index={2} tone="orange" icon={RotateCcw} label={`Returns · ${periodLabel}`} value={todayReturns} onClick={() => onNavigate("returns")} />
         )}
 
         {showOpsCards && hasPermission(currentUser, "dash_stockIn") && (
-          <div
-            onClick={() => onNavigate("stockIn")}
-            className="group relative bg-white rounded-xl px-3 py-2.5 border border-slate-200/60 shadow-sm hover:shadow-md hover:shadow-emerald-500/10 transition-all cursor-pointer overflow-hidden flex items-center gap-3"
-          >
-            <div className="p-1.5 bg-gradient-to-br from-emerald-500 to-emerald-600 rounded-lg shadow-sm shadow-emerald-500/30 shrink-0">
-              <ArrowDownCircle size={14} className="text-white" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide">Stock In · {periodLabel}</p>
-              <h3 className="text-lg font-extrabold text-slate-800 leading-tight">{todayStockIn}</h3>
-            </div>
-            <ArrowUpRight size={13} className="text-slate-300 group-hover:text-emerald-500 shrink-0 transition-all" />
-          </div>
+          <KpiCard index={3} tone="emerald" icon={ArrowDownCircle} label={`Stock In · ${periodLabel}`} value={todayStockIn} onClick={() => onNavigate("stockIn")} />
         )}
 
         {showOpsCards && hasPermission(currentUser, "dash_damaged") && (
-          <div
-            onClick={() => onNavigate("damaged")}
-            className="group relative bg-gradient-to-br from-red-50 to-rose-50 rounded-xl px-3 py-2.5 border border-red-100 shadow-sm hover:shadow-md transition-all cursor-pointer overflow-hidden flex items-center gap-3"
-          >
-            <div className="p-1.5 bg-gradient-to-br from-red-500 to-rose-600 rounded-lg shadow-sm shadow-red-500/30 shrink-0">
-              <AlertOctagon size={14} className="text-white" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-[10px] font-semibold text-red-400 uppercase tracking-wide">Damaged · {periodLabel}</p>
-              <h3 className="text-lg font-extrabold text-red-600 leading-tight">{periodDamagedCount}</h3>
-            </div>
-            <ArrowUpRight size={13} className="text-red-200 group-hover:text-red-500 shrink-0 transition-all" />
-          </div>
+          <KpiCard index={4} tone="red" danger icon={AlertOctagon} label={`Damaged · ${periodLabel}`} value={periodDamagedCount} onClick={() => onNavigate("damaged")} />
         )}
       </div>
 
       {(showOpsCards || showFinanceCards) && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {(showOpsCards || showFinanceCards) && hasPermission(currentUser, "dash_stockAvailable") && (
-            <div
-              onClick={() => onNavigate("currentStock")}
-              className="group relative bg-white rounded-xl px-3 py-2.5 border border-slate-200/60 shadow-sm hover:shadow-md hover:shadow-teal-500/10 transition-all cursor-pointer overflow-hidden flex items-center gap-3"
-            >
-              <div className="p-1.5 bg-gradient-to-br from-teal-500 to-cyan-600 rounded-lg shadow-sm shadow-teal-500/30 shrink-0">
-                <Package size={14} className="text-white" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide">Stock Available · Current</p>
-                <h3 className="text-lg font-extrabold text-slate-800 leading-tight">{totalStockAvailable}</h3>
-              </div>
-              <ArrowUpRight size={13} className="text-slate-300 group-hover:text-teal-500 shrink-0 transition-all" />
-            </div>
+            <KpiCard index={5} tone="teal" icon={Package} label="Stock Available · Current" value={totalStockAvailable} onClick={() => onNavigate("currentStock")} />
           )}
 
           {showFinanceCards && hasPermission(currentUser, "dash_duePayments") && (
-            <div
-              onClick={() => onNavigate("billing")}
-              className="group relative bg-white rounded-xl px-3 py-2.5 border border-slate-200/60 shadow-sm hover:shadow-md hover:shadow-rose-500/10 transition-all cursor-pointer overflow-hidden flex items-center gap-3"
-            >
-              <div className="p-1.5 bg-gradient-to-br from-rose-500 to-pink-600 rounded-lg shadow-sm shadow-rose-500/30 shrink-0">
-                <Banknote size={14} className="text-white" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide">Due Payments · {fyLabel}</p>
-                <h3 className="text-lg font-extrabold text-slate-800 leading-tight">
-                  {showFinancials ? `₹${totalDuePayments.toLocaleString("en-IN")}` : duePaymentDispatches.length}
-                </h3>
-              </div>
-              <ArrowUpRight size={13} className="text-slate-300 group-hover:text-rose-500 shrink-0 transition-all" />
-            </div>
+            <KpiCard index={6} tone="rose" icon={Banknote} label={`Due Payments · ${fyLabel}`}
+              value={showFinancials ? totalDuePayments : duePaymentDispatches.length} prefix={showFinancials ? "₹" : ""} onClick={() => onNavigate("billing")} />
           )}
 
           {showFinanceCards && hasPermission(currentUser, "dash_pendingBill") && (
-            <div
-              onClick={() => onNavigate("billing")}
-              className="group relative bg-white rounded-xl px-3 py-2.5 border border-slate-200/60 shadow-sm hover:shadow-md hover:shadow-yellow-500/10 transition-all cursor-pointer overflow-hidden flex items-center gap-3"
-            >
-              <div className="p-1.5 bg-gradient-to-br from-yellow-500 to-amber-600 rounded-lg shadow-sm shadow-yellow-500/30 shrink-0">
-                <FileText size={14} className="text-white" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide">Pending Bill · {fyLabel}</p>
-                <h3 className="text-lg font-extrabold text-slate-800 leading-tight">{pendingBillCount}</h3>
-              </div>
-              <ArrowUpRight size={13} className="text-slate-300 group-hover:text-yellow-500 shrink-0 transition-all" />
-            </div>
+            <KpiCard index={7} tone="yellow" icon={FileText} label={`Pending Bill · ${fyLabel}`} value={pendingBillCount} onClick={() => onNavigate("billing")} />
           )}
 
           {showFinanceCards && hasPermission(currentUser, "dash_totalOrder") && (
-            <div
-              onClick={() => onNavigate("orderTracking")}
-              className="group relative bg-white rounded-xl px-3 py-2.5 border border-slate-200/60 shadow-sm hover:shadow-md hover:shadow-violet-500/10 transition-all cursor-pointer overflow-hidden flex items-center gap-3"
-            >
-              <div className="p-1.5 bg-gradient-to-br from-violet-500 to-purple-600 rounded-lg shadow-sm shadow-violet-500/30 shrink-0">
-                <ShoppingCart size={14} className="text-white" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wide">Total Order · {fyLabel}</p>
-                <h3 className="text-lg font-extrabold text-slate-800 leading-tight">{totalOrderCount}</h3>
-              </div>
-              <ArrowUpRight size={13} className="text-slate-300 group-hover:text-violet-500 shrink-0 transition-all" />
-            </div>
+            <KpiCard index={8} tone="violet" icon={ShoppingCart} label={`Total Order · ${fyLabel}`} value={totalOrderCount} onClick={() => onNavigate("orderTracking")} />
           )}
         </div>
       )}
 
-      {(showOpsCards || showFinanceCards) && (
-      <div className={`grid grid-cols-1 ${showOpsCards && showFinanceCards ? "lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]" : ""} gap-4`}>
-        {showOpsCards && hasPermission(currentUser, "dash_stockHealth") && (
-        <div className="bg-white rounded-xl border border-slate-200/60 shadow-sm overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-100">
-            <div className="flex items-center gap-2">
-              <div className={`p-1.5 rounded-lg ${lowStockModels.length > 0 ? "bg-gradient-to-br from-red-500 to-orange-500" : "bg-gradient-to-br from-emerald-500 to-green-600"}`}>
-                <AlertTriangle size={14} className="text-white" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-800">Stock Health</h3>
-                <p className="text-[10px] text-slate-400">Low stock alerts</p>
-              </div>
-            </div>
-          </div>
-
-          <div className="p-3 overflow-y-auto max-h-80 custom-scrollbar">
-            {lowStockModels.length > 0 ? (
-              <div className="space-y-2">
-                <div className="bg-gradient-to-r from-red-500 to-orange-500 text-white px-3 py-2 rounded-lg flex items-center gap-2 shadow-md shadow-red-500/25">
-                  <AlertTriangle size={14} />
-                  <div>
-                    <p className="font-bold text-xs">{lowStockModels.length} Model(s) Low</p>
-                    <p className="text-[10px] text-white/80">Stock &lt; {LOW_STOCK_THRESHOLD}</p>
-                  </div>
-                </div>
-
-                {lowStockModels.map((model, index) => (
-                  <div key={index} className="flex justify-between items-center p-2.5 bg-gradient-to-r from-slate-50 to-red-50 rounded-lg border border-red-100">
-                    <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-slate-200 to-slate-300 flex items-center justify-center text-slate-500">
-                        <Package size={14} />
-                      </div>
-                      <span className="text-xs font-semibold text-slate-700 truncate max-w-[80px]">{model.name}</span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <ArrowDownRight size={12} className="text-red-500" />
-                      <span className="text-sm font-extrabold text-red-600 bg-red-100 px-2 py-0.5 rounded-md">{model.stock}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="h-full flex flex-col items-center justify-center text-center py-4">
-                <div className="w-14 h-14 bg-gradient-to-br from-emerald-100 to-green-100 rounded-full flex items-center justify-center mb-2">
-                  <CheckCircle2 size={28} className="text-emerald-500" />
-                </div>
-                <h4 className="text-sm font-bold text-emerald-700">All Healthy!</h4>
-                <p className="text-[10px] text-slate-500 mt-0.5">Sufficient stock levels</p>
-                <div className="mt-2 px-2 py-1 bg-emerald-50 rounded-full">
-                  <span className="text-[9px] font-semibold text-emerald-600">Min: {LOW_STOCK_THRESHOLD} units</span>
-                </div>
-              </div>
-            )}
-          </div>
+      {(showPlatformBlock || showStagesBlock || showQuickBlock) && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {showPlatformBlock && <PlatformOrdersCard data={platformOrderData} colors={COLORS} total={platformOrderTotal} rangeLabel={fyLabel} onOpen={() => onNavigate("orderTracking")} />}
+          {showStagesBlock && <ActiveOrdersCard stages={orderStages} total={orderStagesTotal} onOpen={() => onNavigate("orderTracking")} />}
+          {showQuickBlock && <QuickActionsCard actions={quickActions} />}
         </div>
-        )}
-
-        {showFinanceCards && hasPermission(currentUser, "dash_sales") && (
-        <div className="bg-white rounded-xl border border-slate-200/60 shadow-sm overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 bg-gradient-to-br from-green-500 to-emerald-600 rounded-lg">
-                <Coins size={14} className="text-white" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-800">Sales</h3>
-                <p className="text-[10px] text-slate-400">
-                  {selectedSalesMonth
-                    ? `Day-wise sales · ${selectedSalesMonth.label}`
-                    : `Revenue by month · ${fyLabel}${categoryFilter !== "All" ? ` · ${categoryFilter}` : ""}`}
-                </p>
-              </div>
-            </div>
-            {selectedSalesMonth ? (
-              <button
-                onClick={() => setSelectedSalesMonth(null)}
-                className="text-xs font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 px-3 py-2 rounded-xl transition-colors"
-              >
-                ← Back to months
-              </button>
-            ) : (
-              modelCategories.length > 0 && (
-                <select
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="text-xs font-semibold text-slate-600 bg-white border border-slate-200 shadow-sm rounded-xl px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-200 cursor-pointer"
-                >
-                  <option value="All">All Categories</option>
-                  {modelCategories.map((cat) => (
-                    <option key={cat} value={cat}>{cat}</option>
-                  ))}
-                </select>
-              )
-            )}
-          </div>
-          <div className="p-4" style={{ height: 320 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              {selectedSalesMonth ? (
-                <BarChart data={salesByDay} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                  <XAxis dataKey="day" tick={{ fontSize: 9, fill: "#64748b" }} tickLine={false} axisLine={false} />
-                  <YAxis tick={{ fontSize: 9, fill: "#64748b" }} tickLine={false} axisLine={false} tickFormatter={(v) => `₹${(v / 1000).toFixed(0)}k`} />
-                  <Tooltip
-                    formatter={(value) => [`₹${Number(value).toLocaleString("en-IN")}`, "Sales"]}
-                    labelFormatter={(day) => `Day ${day}`}
-                    contentStyle={{ fontSize: 11, borderRadius: 8, border: "1px solid #e2e8f0" }}
-                  />
-                  <Bar dataKey="sales" fill="#10b981" radius={[6, 6, 0, 0]} barSize={18} />
-                </BarChart>
-              ) : (
-                <BarChart data={salesByMonth} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                  <XAxis dataKey="month" tick={{ fontSize: 9, fill: "#64748b" }} tickLine={false} axisLine={false} />
-                  <YAxis tick={{ fontSize: 9, fill: "#64748b" }} tickLine={false} axisLine={false} tickFormatter={(v) => `₹${(v / 1000).toFixed(0)}k`} />
-                  <Tooltip
-                    formatter={(value) => [`₹${Number(value).toLocaleString("en-IN")}`, "Sales"]}
-                    contentStyle={{ fontSize: 11, borderRadius: 8, border: "1px solid #e2e8f0" }}
-                  />
-                  <Bar
-                    dataKey="sales"
-                    fill="#10b981"
-                    radius={[6, 6, 0, 0]}
-                    barSize={24}
-                    cursor="pointer"
-                    onClick={(data) => setSelectedSalesMonth({ year: data.year, monthIndex: data.monthIndex, label: data.month })}
-                  />
-                </BarChart>
-              )}
-            </ResponsiveContainer>
-          </div>
-        </div>
-        )}
-      </div>
       )}
 
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {hasPermission(currentUser, "tasks") && hasPermission(currentUser, "dash_myTasks") && <div className="lg:order-1 empty:hidden [&>*]:h-full"><MyTasksWidget onNavigate={onNavigate} /></div>}
+        {hasPermission(currentUser, "contracts") && <div className="lg:order-2 empty:hidden [&>*]:h-full"><ContractWorkflowWidget onNavigate={onNavigate} /></div>}
+
       {showOpsCards && (
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-4">
+      <div className="contents">
         {hasPermission(currentUser, "dash_godownStock") && (
-        <div className="bg-white rounded-xl border border-slate-200/60 shadow-sm overflow-hidden">
+        <div className="kpi-rise lg:order-3 [animation-delay:520ms] bg-white rounded-2xl border border-slate-200/70 shadow-sm hover:shadow-md transition-shadow duration-300 overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-100 flex items-center gap-2">
-            <div className="p-1.5 bg-gradient-to-br from-emerald-500 to-teal-600 rounded-lg">
+            <div className="p-2 bg-gradient-to-br from-emerald-500 to-teal-600 rounded-xl shadow-md">
               <Warehouse size={14} className="text-white" />
             </div>
             <div>
@@ -931,10 +738,119 @@ export default function DashboardPage() {
         </div>
         )}
 
-        {hasPermission(currentUser, "dash_topCategory") && (
-        <div className="bg-white rounded-xl border border-slate-200/60 shadow-sm overflow-hidden">
+      </div>
+      )}
+      {/* the mail box sits next to Godown Stock (both lg:order-3: the grid keeps them in this order, godown first) */}
+      {hasPermission(currentUser, "emailInbox") && hasPermission(currentUser, "dash_mail") && (
+        <div className="lg:order-3 empty:hidden [&>*]:h-full"><MailWidget /></div>
+      )}
+      {hasPermission(currentUser, "contractGroups") && hasPermission(currentUser, "dash_contractGroups") && (
+        <div className="lg:order-4 empty:hidden [&>*]:h-full"><ContractGroupsWidget /></div>
+      )}
+      {/* Shopify: shown to people who have the Shopify Orders permission, in companies that have Shopify switched on (the card hides itself otherwise) */}
+      {hasPermission(currentUser, "shopifyOrders") && (
+        <div className="lg:order-5 empty:hidden [&>*]:h-full"><ShopifyWidget /></div>
+      )}
+      </div>
+
+      {showRecentBlock && <RecentOrdersCard rows={recentOrders} showAmount={showFinancials} onOpen={() => onNavigate("orderTracking")} />}
+
+      {/* Sales and Top 10 Stock by Category (they used to be at the top, in the place of My Tasks / Contract Workflow) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 lg:[&>*:only-child]:col-span-2">
+        {showFinanceCards && hasPermission(currentUser, "dash_sales") && (
+        <div className="kpi-rise lg:order-1 [animation-delay:450ms] bg-white rounded-2xl border border-slate-200/70 shadow-sm hover:shadow-md transition-shadow duration-300 overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="p-2 bg-gradient-to-br from-green-500 to-emerald-600 rounded-xl shadow-md">
+                <Coins size={14} className="text-white" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-800">Sales</h3>
+                <p className="text-[10px] text-slate-400">
+                  {selectedSalesMonth
+                    ? `Day-wise sales · ${selectedSalesMonth.label}`
+                    : `Revenue by month · ${fyLabel}${categoryFilter !== "All" ? ` · ${categoryFilter}` : ""}`}
+                </p>
+              </div>
+            </div>
+            {selectedSalesMonth ? (
+              <button
+                onClick={() => setSelectedSalesMonth(null)}
+                className="text-xs font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 bg-indigo-50 hover:bg-indigo-100 px-3 py-2 rounded-xl transition-colors"
+              >
+                ← Back to months
+              </button>
+            ) : (
+              modelCategories.length > 0 && (
+                <select
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  className="text-xs font-semibold text-slate-600 bg-white border border-slate-200 shadow-sm rounded-xl px-3 py-2 outline-none focus:ring-2 focus:ring-indigo-200 cursor-pointer"
+                >
+                  <option value="All">All Categories</option>
+                  {modelCategories.map((cat) => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
+                </select>
+              )
+            )}
+          </div>
+          <div className="p-4" style={{ height: 320 }}>
+            <ResponsiveContainer width="100%" height="100%">
+              {selectedSalesMonth ? (
+                <AreaChart data={salesByDay} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="salesFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#10b981" stopOpacity={0.35} />
+                      <stop offset="100%" stopColor="#10b981" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                  <XAxis dataKey="day" tick={{ fontSize: 10, fill: "#64748b" }} tickLine={false} axisLine={false} />
+                  <YAxis tick={{ fontSize: 10, fill: "#64748b" }} tickLine={false} axisLine={false} tickFormatter={(v) => `₹${(v / 1000).toFixed(0)}k`} />
+                  <Tooltip
+                    formatter={(value) => [`₹${Number(value).toLocaleString("en-IN")}`, "Sales"]}
+                    labelFormatter={(day) => `Day ${day}`}
+                    contentStyle={{ fontSize: 11, borderRadius: 10, border: "1px solid #e2e8f0", boxShadow: "0 8px 24px rgba(15,23,42,.08)" }}
+                  />
+                  <Area type="monotone" dataKey="sales" stroke="#10b981" strokeWidth={2.5} fill="url(#salesFill)" dot={false} activeDot={{ r: 5, strokeWidth: 2, stroke: "#fff" }} animationDuration={900} />
+                </AreaChart>
+              ) : (
+                <AreaChart
+                  data={salesByMonth}
+                  margin={{ top: 10, right: 12, left: 0, bottom: 0 }}
+                  style={{ cursor: "pointer" }}
+                  onClick={(state) => {
+                    // click a month to see its day-wise sales
+                    const idx = Number(state?.activeTooltipIndex ?? state?.activeIndex);
+                    const p = (Number.isInteger(idx) ? salesByMonth[idx] : null) || salesByMonth.find((x) => x.month === state?.activeLabel);
+                    if (p) setSelectedSalesMonth({ year: p.year, monthIndex: p.monthIndex, label: p.month });
+                  }}
+                >
+                  <defs>
+                    <linearGradient id="salesFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#10b981" stopOpacity={0.35} />
+                      <stop offset="100%" stopColor="#10b981" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                  <XAxis dataKey="month" tick={{ fontSize: 10, fill: "#64748b" }} tickLine={false} axisLine={false} />
+                  <YAxis tick={{ fontSize: 10, fill: "#64748b" }} tickLine={false} axisLine={false} tickFormatter={(v) => `₹${(v / 1000).toFixed(0)}k`} />
+                  <Tooltip
+                    formatter={(value) => [`₹${Number(value).toLocaleString("en-IN")}`, "Sales"]}
+                    contentStyle={{ fontSize: 11, borderRadius: 10, border: "1px solid #e2e8f0", boxShadow: "0 8px 24px rgba(15,23,42,.08)" }}
+                  />
+                  <Area type="monotone" dataKey="sales" stroke="#10b981" strokeWidth={2.5} fill="url(#salesFill)" dot={{ r: 3, fill: "#10b981", stroke: "#fff", strokeWidth: 1.5 }} activeDot={{ r: 6, strokeWidth: 2, stroke: "#fff" }} animationDuration={900} />
+                </AreaChart>
+              )}
+            </ResponsiveContainer>
+          </div>
+        </div>
+        )}
+        {showOpsCards && hasPermission(currentUser, "dash_topCategory") && (
+        <div className="kpi-rise lg:order-2 [animation-delay:590ms] bg-white rounded-2xl border border-slate-200/70 shadow-sm hover:shadow-md transition-shadow duration-300 overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-100 flex items-center gap-2">
-            <div className="p-1.5 bg-gradient-to-br from-cyan-500 to-blue-600 rounded-lg">
+            <div className="p-2 bg-gradient-to-br from-cyan-500 to-blue-600 rounded-xl shadow-md">
               <Package size={14} className="text-white" />
             </div>
             <div>
@@ -946,28 +862,39 @@ export default function DashboardPage() {
             {categoryStockData.length === 0 ? (
               <div className="h-full flex items-center justify-center text-slate-400 text-xs">No available stock</div>
             ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={categoryStockData} margin={{ top: 5, right: 10, left: -25, bottom: 5 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                  <XAxis dataKey="name" tick={{ fontSize: 9, fill: "#64748b", fontWeight: 500 }} tickLine={false} axisLine={false} />
-                  <YAxis tick={{ fontSize: 9, fill: "#64748b" }} tickLine={false} axisLine={false} allowDecimals={false} />
-                  <Tooltip
-                    formatter={(value) => [`${value} units`, "Available Stock"]}
-                    contentStyle={{ fontSize: 11, borderRadius: 8, border: "1px solid #e2e8f0" }}
-                  />
-                  <Bar dataKey="stock" fill="#0ea5e9" radius={[6, 6, 0, 0]} barSize={35} />
-                </BarChart>
-              </ResponsiveContainer>
+              <div className="flex h-full flex-col">
+                <div className="mb-3 flex items-end justify-between">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Available stock</p>
+                    <p className="text-2xl font-black leading-none text-slate-800 tabular-nums">{categoryStockTotal.toLocaleString("en-IN")} <span className="text-xs font-bold text-slate-400">units</span></p>
+                  </div>
+                  <span className="rounded-full border border-sky-100 bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-700">{categoryStockData.length} {categoryStockData.length === 1 ? "category" : "categories"}</span>
+                </div>
+                <ul className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+                  {categoryStockData.map((d, i) => {
+                    const pct = categoryStockTotal > 0 ? (d.stock / categoryStockTotal) * 100 : 0;
+                    const color = CATEGORY_COLORS[i % CATEGORY_COLORS.length];
+                    return (
+                      <li key={d.name}>
+                        <div className="mb-1 flex items-center gap-2 text-xs">
+                          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: color }} />
+                          <span className="truncate font-semibold text-slate-700">{d.name}</span>
+                          <span className="ml-auto font-extrabold tabular-nums text-slate-800">{d.stock.toLocaleString("en-IN")}</span>
+                          <span className="w-12 text-right text-[11px] font-bold tabular-nums text-slate-400">{pct.toFixed(1)}%</span>
+                        </div>
+                        <div className="h-2.5 overflow-hidden rounded-full bg-slate-100">
+                          <div className="h-full rounded-full transition-[width] duration-700 ease-out" style={{ width: `${Math.max(pct, 1.5)}%`, background: `linear-gradient(90deg, ${color}, ${color}cc)` }} />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
             )}
           </div>
         </div>
         )}
       </div>
-      )}
-
-      {hasPermission(currentUser, "tasks") && hasPermission(currentUser, "dash_myTasks") && <MyTasksWidget onNavigate={onNavigate} />}
-      {hasPermission(currentUser, "emailInbox") && hasPermission(currentUser, "dash_mail") && <MailWidget />}
-      {hasPermission(currentUser, "contractGroups") && hasPermission(currentUser, "dash_contractGroups") && <ContractGroupsWidget />}
 
       {showStockModal && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">

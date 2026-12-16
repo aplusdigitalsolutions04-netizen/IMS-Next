@@ -1,13 +1,14 @@
 import * as xlsx from "xlsx";
 import { authenticateRequest } from "@/lib/auth";
 import { withErrorHandling } from "@/lib/apiResponse";
-import { authorizeGroups } from "@/lib/contractGroupsHelpers";
+import { authorizeGroups, requireGroupFlag } from "@/lib/contractGroupsHelpers";
 import { sheetFromObjects, sheetFromLines, workbookResponse } from "@/lib/contractGroupsExcel";
 
 // Import template for creating groups in bulk: one line per contract, repeating the group name.
 export const GET = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   await authorizeGroups(user);
+  requireGroupFlag(user, "allow_group_export", "download the group template");
 
   const headers = ["Group Name", "Contract Number"];
   const sample = [

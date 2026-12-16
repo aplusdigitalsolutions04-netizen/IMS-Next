@@ -11,9 +11,11 @@ export default function BrandMaster() {
       title="Brand Master"
       subtitle="Manage your inventory brands"
       entityLabel="Brand"
+      searchable
       listEndpoint="/Inventory/GetBrandList"
       saveEndpoint="/Inventory/SaveOrUpdateBrand"
       deleteEndpoint="/Inventory/DeleteBrand"
+      deleteKey="brand"
       idKey="brandId"
       requiredMessage="Please enter brand name"
       deleteConfirm={{ text: "This brand will be deactivated" }}

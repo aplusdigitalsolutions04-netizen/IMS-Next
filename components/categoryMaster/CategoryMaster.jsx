@@ -15,9 +15,11 @@ export default function CategoryMaster() {
         subtitle="Manage your inventory categories"
         entityLabel="Category"
         entityLabelPlural="categories"
+        searchable
         listEndpoint="/Inventory/GetCategoryList"
         saveEndpoint="/Inventory/SaveOrUpdateCategory"
         deleteEndpoint="/Inventory/DeleteCategory"
+      deleteKey="category"
         idKey="categoryId"
         requiredMessage="Please enter category name"
         deleteConfirm={{ text: "This category will be deactivated" }}

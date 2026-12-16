@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { printerService } from "@/lib/services/api";
+import api from "@/lib/client/apiClient";
 import { hasPermission } from "@/lib/client/rbac";
 
 // Fallback used until the real value loads (and if the request ever fails)
@@ -222,9 +223,13 @@ export function AppDataProvider({ children, currentUser }) {
     };
   }, [pollTick]);
 
+  const globalSearchTimer = useRef(null);
+  const latestQuery = useRef("");
   useEffect(() => {
     const query = globalSearch;
+    latestQuery.current = query.trim();
     if (!query.trim()) {
+      clearTimeout(globalSearchTimer.current);
       setSearchResult(null);
       setShowSearchModal(false);
       return;
@@ -333,6 +338,21 @@ export function AppDataProvider({ children, currentUser }) {
     } else {
       setSearchResult(null);
       setShowSearchModal(false);
+      // Nothing in the active company: look in every other company the user can see (a serial, or an order / GeM id).
+      // The answer lists which company it is in, and offers to switch there.
+      if (query.trim().length >= 3) {
+        const asked = query.trim();
+        clearTimeout(globalSearchTimer.current);
+        globalSearchTimer.current = setTimeout(async () => {
+          try {
+            const r = await api.get("/search/global", { params: { q: asked } });
+            const others = (r.data?.matches || []).filter((m) => m.companyGuid !== currentUser?.companyId);
+            if (latestQuery.current !== asked || !others.length) return;
+            setSearchResult({ type: "global", query: asked, matches: others });
+            setShowSearchModal(true);
+          } catch { /* the other-company lookup is a bonus: no answer, no message */ }
+        }, 450);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [globalSearch]);

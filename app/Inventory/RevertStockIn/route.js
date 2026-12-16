@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireAuth, ApiError } from "@/lib/auth";
 import { authorizeInventory } from "@/lib/inventoryAuth";
+import { logAudit } from "@/lib/auditTrail";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { revertNonSerializedBatch } from "@/lib/nonSerializedBatchHelpers";
 
@@ -94,5 +95,6 @@ export const POST = withErrorHandling(async (request) => {
   } finally {
     connection.release();
   }
+  await logAudit(request, user, { category: "stock", action: "Stock In reverted", entityType: "stockin", entityId: stockInId, summary: "A finalized Stock In was reverted (stock taken back out)" });
   return NextResponse.json({ message: "Success" });
 });

@@ -1,4 +1,5 @@
 "use client";
+import LetterheadCard from "@/components/common/LetterheadCard";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Building2, Check, CheckCircle, Globe, Loader2, X } from "lucide-react";
@@ -7,7 +8,9 @@ import api from "@/lib/client/apiClient";
 import { platformsService } from "@/lib/services/platformsService";
 import { PLATFORM_ICONS, THEME_CLASSES, DEFAULT_THEME } from "./platformTheme";
 
-const EMPTY = { name: "", gstNumber: "", additionalGstNumbers: [], allowedPlatforms: [], isActive: true, dueBillEnabled: false };
+const EMPTY = { name: "", gstNumber: "", additionalGstNumbers: [], allowedPlatforms: [], isActive: true, dueBillEnabled: false,
+  // Challan letterhead (printed on this company's challans)
+  address: "", panNumber: "", phone: "", email: "", bankDetails: "", challanTerms: "", challanDeclaration: "", jurisdiction: "", challanPrefix: "", defaultGstRate: "", challanLogoFilename: "" };
 
 const splitGst = (raw) =>
   String(raw || "")
@@ -35,6 +38,41 @@ export default function CompanyForm({ companyGuid = null }) {
   const [newExtraGst, setNewExtraGst] = useState("");
   const [platforms, setPlatforms] = useState([]);
   const nameRef = useRef(null);
+  // Quotations can be switched on for any company, each one independent (an Admin decides here)
+  const [qOn, setQOn] = useState(undefined); // undefined = loading, true | false
+  const [qBusy, setQBusy] = useState(false);
+  const isAdminUser = (() => { try { return String(JSON.parse(window.sessionStorage.getItem("pt_user") || "{}").role || "").toLowerCase() === "admin"; } catch { return false; } })();
+  useEffect(() => {
+    if (!companyGuid) return;
+    api.get("/quotations/firm").then((r) => setQOn((r.data.firmGuids || []).includes(companyGuid))).catch(() => setQOn(false));
+  }, [companyGuid]);
+  // Shopify: switched on per company in the same way
+  const [shOn, setShOn] = useState(undefined);
+  const [shBusy, setShBusy] = useState(false);
+  useEffect(() => {
+    if (!companyGuid) return;
+    api.get("/shopify/firm").then((r) => setShOn((r.data.firmGuids || []).includes(companyGuid))).catch(() => setShOn(false));
+  }, [companyGuid]);
+  const toggleShopify = async () => {
+    setShBusy(true);
+    try {
+      const r = await api.put("/shopify/firm", { companyGuid, enabled: !shOn });
+      setShOn((r.data.firmGuids || []).includes(companyGuid));
+      window.dispatchEvent(new Event("shopify-firm-changed"));
+    } catch (err) {
+      Swal.fire({ title: "Could not change", text: err.response?.data?.message || err.message, icon: "error", customClass: { popup: "rounded-2xl", confirmButton: "rounded-xl font-semibold" } });
+    } finally { setShBusy(false); }
+  };
+  const toggleQuotations = async () => {
+    setQBusy(true);
+    try {
+      const r = await api.put("/quotations/firm", { companyGuid, enabled: !qOn });
+      setQOn((r.data.firmGuids || []).includes(companyGuid));
+      window.dispatchEvent(new Event("quotation-firm-changed"));
+    } catch (err) {
+      Swal.fire({ title: "Could not change", text: err.response?.data?.message || err.message, icon: "error", customClass: { popup: "rounded-2xl", confirmButton: "rounded-xl font-semibold" } });
+    } finally { setQBusy(false); }
+  };
 
   useEffect(() => { platformsService.getPlatforms().then(setPlatforms).catch(() => setPlatforms([])); }, []);
 
@@ -51,6 +89,9 @@ export default function CompanyForm({ companyGuid = null }) {
           allowedPlatforms: Array.isArray(c.allowedPlatforms) ? c.allowedPlatforms : [],
           isActive: c.isActive === 1 || c.isActive === true,
           dueBillEnabled: c.dueBillEnabled === 1 || c.dueBillEnabled === true,
+          address: c.address || "", panNumber: c.panNumber || "", phone: c.phone || "", email: c.email || "",
+          bankDetails: c.bankDetails || "", challanTerms: c.challanTerms || "", challanDeclaration: c.challanDeclaration || "",
+          jurisdiction: c.jurisdiction || "", challanPrefix: c.challanPrefix || "", defaultGstRate: c.defaultGstRate ?? "", challanLogoFilename: c.challanLogoFilename || "",
         });
       })
       .catch(() => setNotFound(true))
@@ -78,6 +119,36 @@ export default function CompanyForm({ companyGuid = null }) {
   const removeExtraGst = (gst) => setForm((prev) => ({ ...prev, additionalGstNumbers: prev.additionalGstNumbers.filter((g) => g !== gst) }));
   const togglePlatform = (p) =>
     setForm((prev) => ({ ...prev, allowedPlatforms: prev.allowedPlatforms.includes(p) ? prev.allowedPlatforms.filter((x) => x !== p) : [...prev.allowedPlatforms, p] }));
+
+  // Logo printed on this company's challans - saved straight away (needs the company to exist, i.e. edit mode)
+  const [logoBusy, setLogoBusy] = useState(false);
+  const pickChallanLogo = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !companyGuid) return;
+    setLogoBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await api.post(`/companies/${companyGuid}/challan-logo`, fd, { headers: { "Content-Type": "multipart/form-data" } });
+      setForm((prev) => ({ ...prev, challanLogoFilename: res.data.challanLogoFilename }));
+    } catch (err) {
+      Swal.fire({ title: "Could not upload logo", text: err.response?.data?.message || err.message, icon: "error", customClass: { popup: "rounded-2xl", confirmButton: "rounded-xl font-semibold" } });
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+  const removeChallanLogo = async () => {
+    setLogoBusy(true);
+    try {
+      await api.delete(`/companies/${companyGuid}/challan-logo`);
+      setForm((prev) => ({ ...prev, challanLogoFilename: "" }));
+    } catch (err) {
+      Swal.fire({ title: "Could not remove logo", text: err.response?.data?.message || err.message, icon: "error", customClass: { popup: "rounded-2xl", confirmButton: "rounded-xl font-semibold" } });
+    } finally {
+      setLogoBusy(false);
+    }
+  };
 
   const goBack = () => router.push("/companyMaster");
 
@@ -180,6 +251,67 @@ export default function CompanyForm({ companyGuid = null }) {
           </div>
         </div>
 
+
+        {/* Challan letterhead - each company prints its own details on its challans */}
+        <div className="xl:col-span-2 order-last">
+          {isEdit && companyGuid
+            ? <LetterheadCard companyGuid={companyGuid} />
+            : <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6"><h2 className="text-base font-black text-slate-900">Company letterhead</h2><p className="text-xs text-slate-400 mt-1">Save the company first, then open it again to upload its letterhead (used on its Quotation, Warranty certificate and Challan).</p></div>}
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4 xl:col-span-2 order-last">
+          <div>
+            <h2 className="text-base font-black text-slate-900">Challan details</h2>
+            <p className="text-xs text-slate-400 mt-0.5">Printed on this company&apos;s challans (Dispatch &gt; Order Details &gt; Challan). Everything can still be edited on the challan itself.</p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="md:col-span-2">
+              <label className={label}>Challan logo</label>
+              {isEdit ? (
+                <div className="flex items-center gap-4 flex-wrap">
+                  <div className="h-16 w-44 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center overflow-hidden">
+                    {form.challanLogoFilename
+                      // eslint-disable-next-line @next/next/no-img-element
+                      ? <img src={`/uploads/${form.challanLogoFilename}`} alt="Challan logo" className="max-h-full max-w-full object-contain p-1" />
+                      : <span className="text-[11px] text-slate-400 px-2 text-center">No challan logo uploaded - challans print without a logo</span>}
+                  </div>
+                  <label className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold cursor-pointer transition-all">
+                    {logoBusy ? "Please wait..." : form.challanLogoFilename ? "Change logo" : "Upload logo"}
+                    <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" disabled={logoBusy} onChange={pickChallanLogo} />
+                  </label>
+                  {form.challanLogoFilename && (
+                    <button type="button" disabled={logoBusy} onClick={removeChallanLogo} className="text-sm font-bold text-rose-500 hover:text-rose-700 disabled:opacity-50">Remove</button>
+                  )}
+                  <span className="text-[11px] text-slate-400">PNG / JPG / WEBP, max 2 MB. Saved as soon as you upload.</span>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400">Save the company first, then open it again to upload its challan logo.</p>
+              )}
+            </div>
+            <div className="md:col-span-2">
+              <label className={label}>Address</label>
+              <textarea rows={2} value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} className={input} placeholder="633/7, Rohtash Kataria, Ashok Vihar, Gurugram, Haryana - 122006" />
+            </div>
+            <div><label className={label}>PAN</label><input type="text" value={form.panNumber} onChange={(e) => setForm({ ...form, panNumber: e.target.value.toUpperCase() })} className={input} placeholder="Taken from GSTIN if left empty" /></div>
+            <div><label className={label}>Phone</label><input type="text" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} className={input} placeholder="+91 9310828922" /></div>
+            <div><label className={label}>Email</label><input type="text" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={input} placeholder="accounts@company.com" /></div>
+            <div><label className={label}>Jurisdiction (state)</label><input type="text" value={form.jurisdiction} onChange={(e) => setForm({ ...form, jurisdiction: e.target.value })} className={input} placeholder="Haryana" /></div>
+            <div><label className={label}>Challan number prefix</label><input type="text" value={form.challanPrefix} onChange={(e) => setForm({ ...form, challanPrefix: e.target.value })} className={input} placeholder="CHALLAN  ->  CHALLAN/26-27/1" /></div>
+            <div><label className={label}>Default GST rate (%)</label><input type="number" min="0" step="0.01" value={form.defaultGstRate} onChange={(e) => setForm({ ...form, defaultGstRate: e.target.value })} className={input} placeholder="18" /></div>
+            <div className="md:col-span-2">
+              <label className={label}>Bank details</label>
+              <textarea rows={2} value={form.bankDetails} onChange={(e) => setForm({ ...form, bankDetails: e.target.value })} className={input} placeholder={"Bank Details : Bank Name -HDFC BANK | A/C No- 50200052596154\nBranch and IFSC Code- New Railway Road, Gurugram & HDFC0004808"} />
+            </div>
+            <div>
+              <label className={label}>Declaration</label>
+              <textarea rows={3} value={form.challanDeclaration} onChange={(e) => setForm({ ...form, challanDeclaration: e.target.value })} className={input} placeholder="Leave empty for the standard declaration" />
+            </div>
+            <div>
+              <label className={label}>Terms &amp; Conditions (one per line)</label>
+              <textarea rows={3} value={form.challanTerms} onChange={(e) => setForm({ ...form, challanTerms: e.target.value })} className={input} placeholder="Leave empty for the standard terms. Use {jurisdiction} for the state." />
+            </div>
+          </div>
+        </div>
+
         {/* Right: platforms + switches */}
         <div className="space-y-6">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
@@ -232,6 +364,37 @@ export default function CompanyForm({ companyGuid = null }) {
               <Toggle on={form.dueBillEnabled} color="bg-amber-500 border-amber-500" onClick={() => setForm((prev) => ({ ...prev, dueBillEnabled: !prev.dueBillEnabled }))} />
             </div>
           </div>
+
+          {isEdit && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-3">
+              <h2 className="text-base font-black text-slate-900">Features</h2>
+              <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <p className="text-sm font-bold text-slate-800">Quotations</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {qOn === undefined ? "Checking..." : qOn ? "On: the Quotations menu shows in this company (for users who have the permission)." : "Off. Switch on to use Quotations in this company. Other companies are not affected."}
+                  </p>
+                  {!isAdminUser && <p className="text-[11px] text-slate-400 mt-1">Only an Admin can change this.</p>}
+                </div>
+                <div className={qBusy || !isAdminUser || qOn === undefined ? "opacity-50 pointer-events-none" : ""}>
+                  <Toggle on={!!qOn} color="bg-indigo-500 border-indigo-500" onClick={toggleQuotations} />
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <p className="text-sm font-bold text-slate-800">Shopify</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {shOn === undefined ? "Checking..." : shOn ? "On: the Shopify menu (orders, stock out, shipments, stores) shows in this company (for users who have the permission)." : "Off. Switch on to use Shopify in this company. Other companies are not affected."}
+                  </p>
+                  {!isAdminUser && <p className="text-[11px] text-slate-400 mt-1">Only an Admin can change this.</p>}
+                </div>
+                <div className={shBusy || !isAdminUser || shOn === undefined ? "opacity-50 pointer-events-none" : ""}>
+                  <Toggle on={!!shOn} color="bg-emerald-500 border-emerald-500" onClick={toggleShopify} />
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-400">Applies at once; it is not part of &quot;Save Changes&quot;.</p>
+            </div>
+          )}
         </div>
       </div>
     </div>

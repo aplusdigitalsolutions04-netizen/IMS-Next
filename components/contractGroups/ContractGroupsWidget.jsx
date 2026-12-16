@@ -3,6 +3,7 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Layers, ChevronRight, BellRing } from "lucide-react";
 import { contractGroupsService } from "@/lib/services/contractGroupsService";
+import WidgetShell, { WidgetSkeleton, WidgetRow, Chip } from "@/components/dashboard/WidgetShell";
 
 const fmtINR = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 
@@ -22,43 +23,46 @@ export default function ContractGroupsWidget() {
   const withNew = groups.filter((g) => g.newMatches > 0).slice(0, 5);
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200/60 shadow-sm p-4">
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="text-xs font-black text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
-          <Layers size={14} className="text-indigo-500" /> Contract Groups
-        </h3>
-        <button onClick={() => router.push("/contracts/groups")} className="text-[11px] font-bold text-indigo-600 hover:underline flex items-center gap-0.5">
-          View all <ChevronRight size={12} />
-        </button>
-      </div>
-
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-        <div className="bg-slate-50 rounded-lg px-3 py-2"><div className="text-[10px] font-bold text-slate-400 uppercase">Groups</div><div className="text-base font-black text-slate-800">{totals.groups}</div></div>
-        <div className="bg-emerald-50 rounded-lg px-3 py-2"><div className="text-[10px] font-bold text-emerald-600 uppercase">Order value</div><div className="text-base font-black text-emerald-700">{fmtINR(totals.totalOrderValue)}</div></div>
-        <div className="bg-amber-50 rounded-lg px-3 py-2"><div className="text-[10px] font-bold text-amber-600 uppercase">Pending dispatch</div><div className="text-base font-black text-amber-700">{totals.pendingDispatch}</div></div>
-        <div className={`rounded-lg px-3 py-2 ${totals.newMatches > 0 ? "bg-indigo-50" : "bg-slate-50"}`}>
-          <div className={`text-[10px] font-bold uppercase ${totals.newMatches > 0 ? "text-indigo-600" : "text-slate-400"}`}>New matches</div>
-          <div className={`text-base font-black ${totals.newMatches > 0 ? "text-indigo-700" : "text-slate-800"}`}>{totals.newMatches}</div>
-        </div>
+    <WidgetShell
+      icon={Layers}
+      tone="teal"
+      title="Contract Groups"
+      actionLabel="View all"
+      onAction={() => router.push("/contracts/groups")}
+    >
+      <div className="mb-3 grid grid-cols-4 gap-2">
+        {[
+          { label: "Groups", value: totals.groups, cls: "bg-indigo-50 text-indigo-700 hover:bg-indigo-100", sub: "text-indigo-500" },
+          { label: "Order value", value: fmtINR(totals.totalOrderValue), cls: "bg-emerald-50 text-emerald-700 hover:bg-emerald-100", sub: "text-emerald-500" },
+          { label: "Pending dispatch", value: totals.pendingDispatch, cls: "bg-amber-50 text-amber-700 hover:bg-amber-100", sub: "text-amber-500" },
+          { label: "New matches", value: totals.newMatches, cls: totals.newMatches > 0 ? "bg-sky-50 text-sky-700 hover:bg-sky-100" : "bg-slate-50 text-slate-600 hover:bg-slate-100", sub: totals.newMatches > 0 ? "text-sky-500" : "text-slate-400" },
+        ].map((t) => (
+          <button
+            key={t.label}
+            type="button"
+            onClick={() => router.push("/contracts/groups")}
+            className={`flex flex-col items-center justify-center min-w-0 gap-1 rounded-xl px-1.5 py-4 text-center transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md active:translate-y-0 ${t.cls}`}
+          >
+            <span className="max-w-full truncate text-lg font-black tabular-nums leading-none">{t.value}</span>
+            <span className={`max-w-full truncate text-[11px] font-bold ${t.sub}`}>{t.label}</span>
+          </button>
+        ))}
       </div>
 
       {withNew.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="text-[10px] font-bold text-slate-400 uppercase flex items-center gap-1"><BellRing size={11} /> Waiting to be added</div>
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-400"><BellRing size={12} /> Waiting to be added</div>
           {withNew.map((g) => (
-            <button
-              key={g.guid}
-              onClick={() => router.push(`/contracts/groups/${g.guid}`)}
-              className="w-full text-left flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-semibold border bg-indigo-50/60 border-indigo-100 text-slate-700 hover:opacity-80 transition-opacity"
-            >
+            <WidgetRow key={g.guid} state="new" onClick={() => router.push(`/contracts/groups/${g.guid}`)}>
               <span className="truncate">{g.name}</span>
-              <span className="shrink-0 text-[10px] font-bold text-indigo-700 bg-white border border-indigo-100 rounded-full px-2 py-0.5">
+              <span className="shrink-0 rounded-full border border-indigo-100 bg-white px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
                 {g.newMatches} new{g.newOrders > 0 ? ` (${g.newContracts} contract${g.newContracts !== 1 ? "s" : ""}, ${g.newOrders} order${g.newOrders !== 1 ? "s" : ""})` : ""}
               </span>
-            </button>
+            </WidgetRow>
           ))}
         </div>
       )}
-    </div>
+    </WidgetShell>
   );
+
 }

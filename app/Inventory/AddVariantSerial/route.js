@@ -4,6 +4,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireAuth, requireCompany, requireEditPermission, ApiError } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { ensureCarePackColumn, ensureCarePackPriceColumn } from "@/lib/carePackMigration";
+import { HOLDING_SQL, ensureSerialCreatorColumn, stampSerialCreator } from "@/lib/serialRules";
 
 // Adds one or more serial numbers directly against an Item Master variant —
 // a quick manual add (outside the full Stock In workflow) for when you just
@@ -20,6 +21,7 @@ export const POST = withErrorHandling(async (request) => {
   requireEditPermission(user, "allow_add_serial");
   await ensureCarePackColumn();
   await ensureCarePackPriceColumn();
+  await ensureSerialCreatorColumn();
 
   const { itemVariantId, value, values, landingPrice, godownGuid, carePack, carePackPrice, vendorId } = await parseJsonBody(request);
 
@@ -58,7 +60,8 @@ export const POST = withErrorHandling(async (request) => {
 
     for (const serialValue of serialValues) {
       const [dupRows] = await conn.query(
-        "SELECT guid FROM inventorystockinserial WHERE serialNumber = ? AND isDeleted = 0 AND companyGuid = ?",
+        // a sold serial (Dispatched / Sold) can be added again - see lib/serialRules.js
+        `SELECT guid FROM inventorystockinserial WHERE serialNumber = ? AND isDeleted = 0 AND companyGuid = ? AND ${HOLDING_SQL}`,
         [serialValue, user.companyId]
       );
       if (dupRows.length > 0) throw new ApiError(400, `Serial number "${serialValue}" already exists.`);
@@ -77,6 +80,7 @@ export const POST = withErrorHandling(async (request) => {
       );
     }
 
+    await stampSerialCreator(conn, guids, user);
     const addedCount = serialValues.length;
     await conn.query(
       `INSERT INTO inventoryvariantstock (itemVariantId, availablePCS, avgPurchaseRate, lastPurchaseRate, lastUpdatedOn)
