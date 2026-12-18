@@ -28,6 +28,8 @@ export default function CreateIndiaPostShipment({ orderGuid, item, suggested, on
   const [tariff, setTariff] = useState(null);
   const [confirm, setConfirm] = useState(null);
   const [error, setError] = useState("");
+  // "Change sender": null = use the sender saved in Courier Settings; an object = this shipment only goes out under these details.
+  const [snd, setSnd] = useState(null);
   const [f, setF] = useState(() => {
     // Everything the order already knows about the consignee. (`customer` is the order's customer name; `customerName` is the order id.)
     const address = item?.shippingAddress || item?.address || item?.buyerAddress || "";
@@ -79,7 +81,7 @@ export default function CreateIndiaPostShipment({ orderGuid, item, suggested, on
     setTariffBusy(true); setError(""); setTariff(null);
     try {
       const q = new URLSearchParams({
-        product: f.product, weight: f.weight, sourcePincode: cfg?.sender?.pincode || "", destinationPincode: f.receiverPincode,
+        product: f.product, weight: f.weight, sourcePincode: snd?.senderPincode || cfg?.sender?.pincode || "", destinationPincode: f.receiverPincode,
         length: f.length, width: f.breadth, height: f.height, insurance: f.insuranceValue,
       });
       const r = await api.get(`/tracking/india-post/tariff?${q}`);
@@ -93,7 +95,7 @@ export default function CreateIndiaPostShipment({ orderGuid, item, suggested, on
     let amount = null, note = "";
     try {
       const q = new URLSearchParams({
-        product: f.product, weight: f.weight, sourcePincode: cfg?.sender?.pincode || "", destinationPincode: f.receiverPincode,
+        product: f.product, weight: f.weight, sourcePincode: snd?.senderPincode || cfg?.sender?.pincode || "", destinationPincode: f.receiverPincode,
         length: f.length, width: f.breadth, height: f.height, insurance: f.insuranceValue,
       });
       const r = await api.get(`/tracking/india-post/tariff?${q}`);
@@ -110,7 +112,8 @@ export default function CreateIndiaPostShipment({ orderGuid, item, suggested, on
     setConfirm(null);
     setBusy(true); setError("");
     try {
-      const r = await api.post("/tracking/india-post/shipments", { orderGuid, ...f });
+      // a changed sender is for this shipment only; the drop-off pincode stays the one the office list was loaded for
+      const r = await api.post("/tracking/india-post/shipments", { orderGuid, ...f, ...(snd ? { ...snd, dropoffPincode: cfg?.sender?.pincode || "" } : {}) });
       // the weight / size typed in the form go along, so Dispatch can offer to keep them as the product's packing weight
       onCreated?.({ ...r.data.shipment, weight: f.weight, length: f.length, breadth: f.breadth, height: f.height });
     } catch (err) {
@@ -133,8 +136,20 @@ export default function CreateIndiaPostShipment({ orderGuid, item, suggested, on
     <div className="space-y-3">
       <p className="text-xs font-bold text-slate-700 flex items-center gap-1.5"><Package size={13} /> Create India Post shipment</p>
       <p className="text-[11px] text-slate-500">
-        From: {cfg.sender.name}, {cfg.sender.city} {cfg.sender.pincode}{cfg.services?.[f.product]?.barcodesLeft != null ? ` · ${cfg.services[f.product].barcodesLeft} barcodes left` : ""}
+        From: {snd ? `${snd.senderName}, ${snd.senderCity} ${snd.senderPincode}` : `${cfg.sender.name}, ${cfg.sender.city} ${cfg.sender.pincode}`}{cfg.services?.[f.product]?.barcodesLeft != null ? ` · ${cfg.services[f.product].barcodesLeft} barcodes left` : ""}
+        {" "}<button type="button" onClick={() => setSnd(snd ? null : { senderName: cfg.sender.name || "", senderCompany: cfg.sender.company || "", senderAddress: cfg.sender.address || "", senderCity: cfg.sender.city || "", senderState: cfg.sender.state || "", senderPincode: cfg.sender.pincode || "", senderMobile: cfg.sender.mobile || "", senderEmail: cfg.sender.email || "" })} className="text-indigo-600 font-semibold hover:underline">{snd ? "Use saved sender" : "Change sender"}</button>
       </p>
+      {snd && (
+        <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-2 space-y-2">
+          <p className="text-[10px] text-slate-500">Only for this shipment. The sender saved in Courier Settings is not changed.</p>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            {[["senderName", "Name", "col-span-2"], ["senderCompany", "Company", "col-span-2"], ["senderMobile", "Mobile (10 digits)", ""], ["senderEmail", "Email", "col-span-2"], ["senderPincode", "Pincode", ""], ["senderCity", "City", ""], ["senderState", "State", ""]].map(([k, label, span]) => (
+              <Field key={k} label={label} className={span}><input className={inputCls} value={snd[k]} maxLength={k === "senderPincode" ? 6 : undefined} onChange={(e) => setSnd((p) => ({ ...p, [k]: e.target.value }))} /></Field>
+            ))}
+            <Field label="Address" className="col-span-2 md:col-span-4"><textarea className={`${inputCls} resize-none`} rows="2" value={snd.senderAddress} onChange={(e) => setSnd((p) => ({ ...p, senderAddress: e.target.value }))} /></Field>
+          </div>
+        </div>
+      )}
       {cfg.services && !cfg.services[f.product]?.ready && (
         <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2">
           {f.product === "BP" ? "Business Parcel (IPP)" : "Speed Post (SPP)"} is not set up yet. Missing in Courier Settings: {cfg.services[f.product].missing.join(", ")}.

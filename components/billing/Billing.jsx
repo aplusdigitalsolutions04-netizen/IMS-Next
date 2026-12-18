@@ -31,7 +31,7 @@ import { ordersService } from "@/lib/services/ordersService";
 import ChallanModal from "@/components/dispatch/ChallanModal";
 import Pagination from "@/components/common/Pagination";
 import OrderPanel from "@/components/orderPanel/OrderPanel";
-import AccordionSection from "@/components/common/AccordionSection";
+import AccordionSection, { isNextChecking } from "@/components/common/AccordionSection";
 import { useBrandWarranty } from "@/lib/client/brandWarranty";
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || "";
@@ -53,6 +53,14 @@ function PendingChip({ label, stats, overdueText }) {
     );
 }
 
+// Why Dispatch sent the order back to Billing: its own saved reason; orders sent back before that was kept apart still have it in their remarks.
+const sentBackReason = (o) => {
+  const own = String(o?.sendBackReason || "").trim();
+  if (own) return own;
+  const r = String(o?.orderRemarks || "");
+  return r.startsWith("Sent back from Dispatch") ? r.replace(/^Sent back from Dispatch:\s*/, "").trim() : "";
+};
+
 export default function Billing({
     models = [],
     serials = [],
@@ -63,16 +71,21 @@ export default function Billing({
     initialDayFilter = "all",
     initialCustomStart = "",
     initialCustomEnd = "",
+    initialSearch = "",
+    initialTab = "",
 }) {
     const toast = useToast();
     // Needed for the Order Details modal's return/replacement info below —
     // same shared AppDataContext the Order Processing screen reads, safe to
     // call again here (context state, not a second fetch).
     const { returns = [] } = useAppData();
-    const [activeTab, setActiveTab] = useState("billing");
+    const [activeTab, setActiveTab] = useState(["billing", "draft", "payment"].includes(initialTab) ? initialTab : "billing");
+    // opened again from another notification while this page is already showing: follow it
+    useEffect(() => { if (initialSearch) setSearchTerm(initialSearch); }, [initialSearch]);
+    useEffect(() => { if (["billing", "draft", "payment"].includes(initialTab)) setActiveTab(initialTab); }, [initialTab]);
     const [currentPage, setCurrentPage] = useState(1);
     const [pageSize, setPageSize] = useState(25);
-    const [searchTerm, setSearchTerm] = useState("");
+    const [searchTerm, setSearchTerm] = useState(initialSearch || "");
     const [platformFilter, setPlatformFilter] = useState("All");
     const [platformOptions, setPlatformOptions] = useState([]);
     useEffect(() => { platformsService.getPlatforms().then(setPlatformOptions); }, []);
@@ -109,6 +122,8 @@ export default function Billing({
     const [billSec, setBillSec] = useState({ invoice: true, docs: false, action: false });
     // Only one section is open at a time: opening one closes the others.
     const toggleBillSec = (k) => setBillSec((p) => ({ invoice: false, docs: false, action: false, [k]: !p[k] }));
+    // "Next" button of a section: open the one after it (Invoice details > Documents > Status & next step)
+    const goBillNext = (to) => setBillSec({ invoice: false, docs: false, action: false, [to]: true });
     const [challanOrderGuid, setChallanOrderGuid] = useState(null); // opens the Challan editor/preview
     // Ordered items per the linked GeM contract (if any) — reference only,
     // shown alongside what was actually dispatched so a deliberate
@@ -224,7 +239,7 @@ export default function Billing({
             const serialStr = String(serialVal || "").toLowerCase();
             const contact = String(d.contactNumber || "").toLowerCase();
 
-            const matchesSearch = firm.includes(term) || customer.includes(term) || serialStr.includes(term) || contact.includes(term);
+            const matchesSearch = firm.includes(term) || customer.includes(term) || String(d.orderid || "").toLowerCase().includes(term) || serialStr.includes(term) || contact.includes(term);
             const matchesPlatform = platformFilter === "All" || (d.firmName || "Other") === platformFilter;
             const matchesDay = isWithinDayFilter(d.dispatchDate || d.updatedAt || d.createdAt, dayRange);
             return matchesSearch && matchesPlatform && matchesDay;
@@ -897,6 +912,16 @@ export default function Billing({
                                                         );
                                                     } catch (e) { return null; }
                                                 })()}
+                                                {/* Why Dispatch sent this order back, shown right in the list so Billing sees what to fix without opening the order */}
+                                                {item.status === "Send for Billing" && sentBackReason(item) && (
+                                                    <span
+                                                        className="inline-flex items-start gap-1 max-w-[280px] bg-amber-50 text-amber-800 border border-amber-200 px-2 py-1 rounded-lg text-[10px] font-semibold leading-snug"
+                                                        title={`${sentBackReason(item)}${item.sendBackBy ? `\n- ${item.sendBackBy}` : ""}`}
+                                                    >
+                                                        <RotateCcw size={10} className="mt-0.5 shrink-0" />
+                                                        <span className="line-clamp-2"><b className="uppercase">Sent back:</b> {sentBackReason(item)}</span>
+                                                    </span>
+                                                )}
                                             </td>
 
                                             <td className="p-4">
@@ -1329,10 +1354,10 @@ export default function Billing({
                                                     </div>
                                                 )}
                                                 {/* The rest of what was filled in at billing time, so an order sent back from Dispatch shows it all again */}
-                                                {String(details.orderRemarks || "").startsWith("Sent back from Dispatch") && (
+                                                {sentBackReason(details) && (
                                                     <div className="col-span-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg">
-                                                        <p className="text-[10px] text-amber-700 font-bold uppercase mb-0.5">Sent back reason</p>
-                                                        <p className="text-xs font-medium text-amber-900">{String(details.orderRemarks).replace(/^Sent back from Dispatch:\s*/, "")}</p>
+                                                        <p className="text-[10px] text-amber-700 font-bold uppercase mb-0.5">Sent back reason{details.sendBackBy ? ` · by ${details.sendBackBy}` : ""}{details.sendBackAt ? ` · ${new Date(details.sendBackAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}</p>
+                                                        <p className="text-xs font-medium text-amber-900">{sentBackReason(details)}</p>
                                                     </div>
                                                 )}
                                                 {(details.ewayBillNumber || details.ewayBillFilename) && (
@@ -1616,6 +1641,19 @@ export default function Billing({
                             {/* no close button here: the panel around this form has its own X (top right) */}
                         </div>
 
+                        {/* Why Dispatch sent this order back: shown first, so Billing sees the mistake before starting */}
+                        {sentBackReason(editingBatch[0]) && editingBatch[0]?.status === "Send for Billing" && (
+                            <div className="mx-5 mt-4 flex items-start gap-2 bg-amber-50 border border-amber-300 rounded-xl px-3 py-2.5">
+                                <RotateCcw size={14} className="text-amber-600 shrink-0 mt-0.5" />
+                                <div className="min-w-0">
+                                    <p className="text-[10px] font-extrabold uppercase text-amber-700">
+                                        Sent back from Dispatch{editingBatch[0].sendBackBy ? ` · by ${editingBatch[0].sendBackBy}` : ""}{editingBatch[0].sendBackAt ? ` · ${new Date(editingBatch[0].sendBackAt).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}
+                                    </p>
+                                    <p className="text-sm font-semibold text-amber-900 break-words">{sentBackReason(editingBatch[0])}</p>
+                                </div>
+                            </div>
+                        )}
+
                         {/* E-Way Bill required banner */}
                         {isEwayBillRequired && (
                             <div className="mx-5 mt-4 flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2.5">
@@ -1624,11 +1662,11 @@ export default function Billing({
                             </div>
                         )}
 
-                        <form onSubmit={handleSaveEdit} onInvalidCapture={() => setBillSec({ invoice: true, docs: true, action: true })}>
+                        <form onSubmit={handleSaveEdit} onInvalidCapture={() => { if (!isNextChecking()) setBillSec({ invoice: true, docs: true, action: true }); }}>
                             <div className="px-5 pt-4 pb-5 space-y-4">
 
                                 {/* ── Invoice Details ── */}
-                                <AccordionSection icon={FileText} title="Invoice details" summary={editForm.invoiceNo ? `${editForm.invoiceNo} · ${editForm.invoiceDate || ""}` : ""} required open={billSec.invoice} onToggle={() => toggleBillSec("invoice")}>
+                                <AccordionSection icon={FileText} title="Invoice details" summary={editForm.invoiceNo ? `${editForm.invoiceNo} · ${editForm.invoiceDate || ""}` : ""} required open={billSec.invoice} onToggle={() => toggleBillSec("invoice")} nextTitle="Documents" onNext={() => goBillNext("docs")}>
                                 <div>
                                     <div className="grid grid-cols-2 gap-3">
                                         <div>
@@ -1690,7 +1728,7 @@ export default function Billing({
                                 </AccordionSection>
 
                                 {/* ── Documents ── */}
-                                <AccordionSection icon={UploadCloud} title="Documents" summary={[(editForm.invoiceFile || editForm.existingInvoice) && "Invoice", (editForm.ewayBillFile || editForm.existingEwayBillName) && "E-way bill", (editForm.challanFile || editForm.existingChallan) && "Challan"].filter(Boolean).join(", ")} required={isEwayBillRequired} open={billSec.docs} onToggle={() => toggleBillSec("docs")}>
+                                <AccordionSection icon={UploadCloud} title="Documents" summary={[(editForm.invoiceFile || editForm.existingInvoice) && "Invoice", (editForm.ewayBillFile || editForm.existingEwayBillName) && "E-way bill", (editForm.challanFile || editForm.existingChallan) && "Challan"].filter(Boolean).join(", ")} required={isEwayBillRequired} open={billSec.docs} onToggle={() => toggleBillSec("docs")} nextTitle="Status & next step" onNext={() => goBillNext("action")}>
                                 <div>
                                     <div className="flex gap-2">
 

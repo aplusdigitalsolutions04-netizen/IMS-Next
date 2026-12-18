@@ -246,7 +246,9 @@ export default function EmailTemplates({ formFor } = {}) {
       return;
     }
     const targetKey = lastFocus.current === "subject" ? "emailSubject" : "emailBody";
-    const targetRef = lastFocus.current === "subject" ? subjectRef : bodyRef;
+    // the body is the rich editor (handled above); only the subject box is a plain input here
+    if (lastFocus.current !== "subject") return;
+    const targetRef = subjectRef;
     const newVal = insertAtCursor(targetRef, token);
     if (newVal !== null) handleField(targetKey, newVal);
   };

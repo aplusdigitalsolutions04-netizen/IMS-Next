@@ -160,12 +160,26 @@ export default function NotificationPanel() {
     }
   };
 
+  // The order a notification is about, read from its text ("Order 123 changed...", 'Draft order "X" was sent...'), so the page it opens can show just that order.
+  const orderIdOf = (notif) => {
+    const m = /\border\s+#?"?([A-Za-z0-9][^\s",]*?)"?(?=[\s,]|\.?$|\.\s)/i.exec(String(notif.message || ""));
+    return m ? m[1] : "";
+  };
+  // Adds ?find=<order> (and the Payment tab for payment notices) to a Billing / Dispatch / Order Processing link that has none yet.
+  const withOrder = (notif, link) => {
+    if (!/^\/(billing|dispatch|orderTracking)$/.test(link)) return link;
+    const id = orderIdOf(notif);
+    if (!id) return link;
+    const tab = link === "/billing" && /payment/i.test(notif.title || "") ? "tab=payment&" : "";
+    return `${link}?${tab}find=${encodeURIComponent(id)}`;
+  };
+
   const handleNotificationClick = (notif) => {
     if (!notif.isRead) markAsRead(notif.guid);
     setIsOpen(false);
 
     if (notif.link && typeof notif.link === "string" && notif.link.startsWith("/")) {
-      router.push(notif.link);
+      router.push(withOrder(notif, notif.link));
       return;
     }
 
@@ -179,19 +193,19 @@ export default function NotificationPanel() {
     }
 
     if (titleLower.includes("billing") || messageLower.includes("billing")) {
-      router.push("/billing");
+      router.push(withOrder(notif, "/billing"));
     } else if (
       titleLower.includes("dispatch") || messageLower.includes("dispatch") ||
       titleLower.includes("logistics") || messageLower.includes("logistics")
     ) {
-      router.push("/dispatch");
+      router.push(withOrder(notif, "/dispatch"));
     } else if (
       titleLower.includes("model") || messageLower.includes("model") ||
       titleLower.includes("approval") || messageLower.includes("approval")
     ) {
       router.push("/itemMaster");
     } else {
-      router.push("/orderTracking");
+      router.push(withOrder(notif, "/orderTracking"));
     }
   };
 

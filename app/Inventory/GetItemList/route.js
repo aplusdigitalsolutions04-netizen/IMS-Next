@@ -29,9 +29,11 @@ export const GET = withErrorHandling(async (request) => {
     whereExtra += " AND i.isTrackable = ?";
     extraParams.push(isTrackableParam === "true" ? 1 : 0);
   }
+  // The search also finds an item by the name of one of its variants (and the list then says which variant matched).
+  const VARIANT_MATCH = "SELECT 1 FROM inventoryitemvariant v WHERE v.itemId = i.itemId AND v.isDeleted = 0 AND v.variantName LIKE ?";
   if (search) {
-    whereExtra += " AND (i.itemName LIKE ? OR i.itemCode LIKE ? OR i.hsnCode LIKE ? OR b.brandName LIKE ? OR c.categoryName LIKE ?)";
-    extraParams.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+    whereExtra += ` AND (i.itemName LIKE ? OR i.itemCode LIKE ? OR i.hsnCode LIKE ? OR b.brandName LIKE ? OR c.categoryName LIKE ? OR EXISTS (${VARIANT_MATCH}))`;
+    extraParams.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
   }
   const countParams = [user.companyId, ...extraParams];
 
@@ -42,8 +44,11 @@ export const GET = withErrorHandling(async (request) => {
      WHERE i.isDeleted = 0 AND i.companyGuid = ? ${whereExtra}`,
     countParams
   );
+  const matchedSelect = search
+    ? ", (SELECT GROUP_CONCAT(v.variantName ORDER BY v.variantName SEPARATOR '||') FROM inventoryitemvariant v WHERE v.itemId = i.itemId AND v.isDeleted = 0 AND v.variantName LIKE ?) AS matchedVariantNames"
+    : "";
   const [rows] = await mysqlPool.query(`
-    SELECT i.*, c.categoryName, b.brandName, u.unitName
+    SELECT i.*, c.categoryName, b.brandName, u.unitName${matchedSelect}
     FROM inventoryitemmaster i
     LEFT JOIN inventorycategorymaster c ON i.categoryId = c.categoryId
     LEFT JOIN inventorybrandmaster b ON i.brandId = b.brandId
@@ -51,6 +56,13 @@ export const GET = withErrorHandling(async (request) => {
     WHERE i.isDeleted = 0 AND i.companyGuid = ? ${whereExtra}
     ORDER BY c.categoryName ASC, i.itemName ASC
     LIMIT ? OFFSET ?
-  `, [...countParams, limit, offset]);
+  `, [...(search ? [`%${search}%`] : []), ...countParams, limit, offset]);
+  // matchedVariants: the variants whose name contains the search text (at most 5 are listed)
+  for (const r of rows) {
+    if (r.matchedVariantNames !== undefined) {
+      r.matchedVariants = r.matchedVariantNames ? String(r.matchedVariantNames).split("||").slice(0, 5) : [];
+      delete r.matchedVariantNames;
+    }
+  }
   return NextResponse.json({ data: rows, total: countRows[0].total, message: "Success" });
 });

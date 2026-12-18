@@ -342,7 +342,7 @@ export default function ItemMaster() {
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search by item name, code, HSN, brand..."
+            placeholder="Search by item name, variant name, code, HSN, brand..."
             className="w-full bg-white border border-slate-300 rounded-xl pl-11 pr-4 py-2.5 text-sm text-slate-800 outline-none focus:border-indigo-500 shadow-sm"
           />
         </div>
@@ -384,7 +384,7 @@ export default function ItemMaster() {
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200">
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase">Sr. No.</th>
-                <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider">Item Details</th>
+                <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider">Category Name</th>
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase">Category</th>
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase">Brand</th>
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase">Serial No</th>
@@ -400,6 +400,14 @@ export default function ItemMaster() {
                   <td className="py-4 px-6 text-sm font-bold text-slate-700">
                     {item.itemName}
                     {item.isTrackable ? <span className="ml-2 text-[10px] bg-green-100 text-green-700 px-2 py-0.5 rounded-full">Trackable</span> : null}
+                    {item.matchedVariants?.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-semibold text-slate-400">Variant found inside this item:</span>
+                        {item.matchedVariants.map((v) => (
+                          <span key={v} className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700">{v}</span>
+                        ))}
+                      </div>
+                    )}
                   </td>
                   <td className="py-3 px-6 text-sm text-slate-600">{item.categoryName}</td>
                   <td className="py-3 px-6 text-sm text-slate-600">{item.brandName}</td>

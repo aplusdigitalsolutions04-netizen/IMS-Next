@@ -326,14 +326,22 @@ export default function EmailInbox() {
             )}
           </div>
           {otpCodes.length > 0 && (
-            <div className="shrink-0 flex flex-wrap items-center gap-2 border-b border-amber-100 bg-amber-50 px-4 py-2.5">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800"><KeyRound size={14} /> OTP in this mail</span>
+            <div className="shrink-0 border-b border-slate-100 px-4 py-3">
               {otpCodes.map((code) => (
-                <button key={code} onClick={() => copyOtp(code)} title="Copy this OTP"
-                  className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 font-mono text-sm font-black tracking-widest transition ${copiedOtp === code ? "border-emerald-300 bg-emerald-50 text-emerald-700" : "border-amber-200 bg-white text-slate-800 hover:border-amber-400"}`}>
-                  {code}
-                  {copiedOtp === code ? <span className="inline-flex items-center gap-1 font-sans text-[11px] font-bold tracking-normal"><Check size={13} /> Copied</span> : <span className="inline-flex items-center gap-1 font-sans text-[11px] font-bold tracking-normal text-indigo-600"><Copy size={13} /> Copy</span>}
-                </button>
+                <div key={code} className="mb-2 last:mb-0 rounded-2xl bg-slate-100 px-4 py-3">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-600"><KeyRound size={13} /> Verification code</div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex items-center gap-1" aria-label={`Code ${code}`}>
+                      {String(code).split("").map((d, i) => (
+                        <span key={i} className="inline-flex h-8 w-6 items-center justify-center rounded-md bg-white font-mono text-lg font-semibold text-slate-800 shadow-sm">{d}</span>
+                      ))}
+                    </div>
+                    <button type="button" onClick={() => copyOtp(code)} title="Copy this code"
+                      className={`inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-xs font-bold text-white transition ${copiedOtp === code ? "bg-emerald-600" : "bg-[#0b6aa2] hover:bg-[#095a8a]"}`}>
+                      {copiedOtp === code ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy code</>}
+                    </button>
+                  </div>
+                </div>
               ))}
             </div>
           )}

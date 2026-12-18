@@ -16,6 +16,9 @@ export default function BillingPage() {
     const initialDayFilter = searchParams.get("day") || "all";
     const initialCustomStart = searchParams.get("start") || "";
     const initialCustomEnd = searchParams.get("end") || "";
+    // from a notification: show just that order (and open the Payment tab for a payment notice)
+    const initialSearch = searchParams.get("find") || "";
+    const initialTab = searchParams.get("tab") || "";
 
     const handleUpdate = useCallback(
         async (ids, updatedData) => {
@@ -36,6 +39,8 @@ export default function BillingPage() {
             initialDayFilter={initialDayFilter}
             initialCustomStart={initialCustomStart}
             initialCustomEnd={initialCustomEnd}
+            initialSearch={initialSearch}
+            initialTab={initialTab}
         />
     );
 }

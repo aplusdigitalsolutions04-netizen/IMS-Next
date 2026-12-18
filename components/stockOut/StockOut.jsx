@@ -985,7 +985,7 @@ const StockOut = () => {
                           {h.itemName === 'SYSTEM_COMBOS' ? h.variantCode : h.itemName}
                         </div>
                         <div className="flex items-center gap-2">
-                          {h.itemName !== 'SYSTEM_COMBOS' && (
+                          {h.itemName !== 'SYSTEM_COMBOS' && !h.isCombo && (
                             <div className="text-xs text-slate-500 font-mono">{h.variantCode}</div>
                           )}
                           {h.comboCount > 0 && (

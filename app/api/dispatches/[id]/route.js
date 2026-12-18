@@ -64,7 +64,7 @@ export const GET = withErrorHandling(async (request, { params }) => {
         o.paymentAuthorityEmail,
         o.shippingAddress, o.address, o.buyerAddress, o.gstNumber, o.contactNumber, o.altContactNumber, o.invoiceNumber,
         o.invoiceDate, o.warrantyStartDate, o.invoiceFilename, o.ewayBillNumber, o.ewayBillFilename, o.gemBillUploaded, o.freightCharges,
-        o.packagingCost, o.commission, o.orderVerified, oi.remarks AS remarks, o.remarks AS orderRemarks, o.billingRemarks, o.dispatchRemarks, o.cancellationReason as cancelReason,
+        o.packagingCost, o.commission, o.orderVerified, oi.remarks AS remarks, o.remarks AS orderRemarks, o.sendBackReason, o.sendBackBy, o.sendBackAt, o.billingRemarks, o.dispatchRemarks, o.cancellationReason as cancelReason,
         o.cancelledBy, o.cancelledAt, o.isDeleted, o.rowColor, o.tags,
         ol.courierPartner, ol.trackingId, ol.logisticsStatus, ol.logisticsDispatchDate, ol.podFilename, ol.lastDeliveryDate, ol.deliveredDate,
         ins.installationRequired, ins.installationStatus, ins.technicianName, ins.technicianContact,

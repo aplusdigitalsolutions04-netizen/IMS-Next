@@ -35,7 +35,7 @@ export const POST = withErrorHandling(async (request) => {
   const text = await res.text();
   let data = null;
   try { data = JSON.parse(text); } catch { /* not JSON */ }
-  const said = String(data?.message || data?.error || data?.detail || data?.rmk || text || "").replace(/\s+/g, " ").slice(0, 400);
+  const pick = data?.message || data?.error || data?.detail || data?.rmk || data?.errors || text || ""; const said = (typeof pick === "string" ? pick : JSON.stringify(pick)).replace(/\s+/g, " ").slice(0, 400); // objects were shown as [object Object]
   if (!res.ok) return NextResponse.json({ ok: false, message: `Delhivery said (${res.status}): ${said || "no details"}` });
   return NextResponse.json({ ok: true, message: said || "Request sent. Check the email registered on the Delhivery account for the reset link." });
 });

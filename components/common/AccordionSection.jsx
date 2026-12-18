@@ -1,12 +1,27 @@
 "use client";
-import React, { useState } from "react";
-import { CheckCircle, ChevronDown } from "lucide-react";
+import React, { useRef, useState } from "react";
+import { ArrowRight, CheckCircle, ChevronDown } from "lucide-react";
+
+// While a section's "Next" button checks its own fields, the form must not treat the resulting "invalid" events as a failed save
+// (which opens every section). A form's onInvalidCapture asks isNextChecking() first.
+let nextChecking = false;
+export const isNextChecking = () => nextChecking;
 
 // Same dropdown card as New Dispatch: click the header to open or close; when closed it shows a green summary of what is filled
 // (or a red "Required" tag). The content stays in the page when closed, so form values and required-field checks keep working.
-export default function AccordionSection({ icon: Icon, title, summary, open, onToggle, required = false, children }) {
+export default function AccordionSection({ icon: Icon, title, summary, open, onToggle, required = false, nextTitle, onNext, children }) {
   const filled = !open && !!summary;
   const [settled, setSettled] = useState(open);
+  const bodyRef = useRef(null);
+  const [nextMsg, setNextMsg] = useState("");
+  // "Next": stay here while a field of this section is invalid or a required section is still empty (and say what), otherwise open the next one.
+  const goNextClick = () => {
+    const bad = bodyRef.current?.querySelector(":invalid");
+    if (bad) { setNextMsg(""); bad.focus?.(); nextChecking = true; try { bad.reportValidity?.(); } finally { nextChecking = false; } return; }
+    if (required && !summary) { setNextMsg("Fill in the required details of this section first."); return; }
+    setNextMsg("");
+    onNext?.();
+  };
   return (
     <div className={`rounded-2xl border bg-white transition-shadow duration-200 ${open ? "border-indigo-200 shadow-md" : "border-slate-200 shadow-sm hover:shadow-md"}`}>
       <button type="button" onClick={() => { setSettled(false); onToggle(); }} aria-expanded={open}
@@ -27,7 +42,18 @@ export default function AccordionSection({ icon: Icon, title, summary, open, onT
       <div className={`grid transition-[grid-template-rows] duration-300 ease-out ${open ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}
         onTransitionEnd={(e) => { if (e.target === e.currentTarget) setSettled(open); }}>
         <div className={`min-h-0 ${open && settled ? "overflow-visible" : "overflow-hidden"}`} aria-hidden={!open}>
-          <div className={`space-y-4 border-t border-slate-100 px-4 pb-5 pt-4 transition-opacity duration-300 ${open ? "opacity-100" : "opacity-0"}`}>{children}</div>
+          <div ref={bodyRef} className={`space-y-4 border-t border-slate-100 px-4 pb-5 pt-4 transition-opacity duration-300 ${open ? "opacity-100" : "opacity-0"}`}>
+            {children}
+            {onNext && nextTitle && (
+              <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+                {nextMsg && <span className="mr-auto text-xs font-semibold text-red-600">{nextMsg}</span>}
+                <button type="button" onClick={goNextClick}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-indigo-700 active:scale-[.98]">
+                  Next: {nextTitle} <ArrowRight size={15} />
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

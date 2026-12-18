@@ -201,7 +201,7 @@ function StockOutModal({ order, reasons, mode = "stockout", onClose, onDone }) {
                     <div className="text-sm font-medium text-slate-700">{it.description}</div>
                     <div className="text-xs text-slate-500 mt-1">SKU <span className="font-mono">{it.sku}</span> · Qty {it.quantity} · {money(it.unitPrice)} each · Total {money(it.totalAmount)}</div>
                     {it.pickNote && <div className="mt-1.5 inline-block text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-100 rounded px-2 py-0.5">{it.pickNote}</div>}
-                    <div className="text-xs text-slate-600 mt-1">{it.itemName === "SYSTEM_COMBOS" ? "Combo" : it.itemName} · {it.variantName} · {it.isSerialized ? "Serialized" : "Non-serialized"} · In stock {it.availablePCS ?? 0}</div>
+                    <div className="text-xs text-slate-600 mt-1">{it.itemName === "SYSTEM_COMBOS" || it.itemName === it.variantName ? "Combo" : it.itemName} · {it.variantName} · {it.isSerialized ? "Serialized" : "Non-serialized"} · In stock {it.availablePCS ?? 0}</div>
                   </div>
                   <div className="p-4 space-y-3 md:min-h-[24rem]">
                     <div className="flex items-center justify-between gap-2">

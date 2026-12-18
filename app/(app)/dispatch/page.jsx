@@ -19,6 +19,8 @@ export default function DispatchPage() {
   const initialDayFilter = searchParams.get("day") || "all";
   const initialCustomStart = searchParams.get("start") || "";
   const initialCustomEnd = searchParams.get("end") || "";
+  // from a notification: show just that order
+  const initialSearch = searchParams.get("find") || "";
 
   const userRole = currentUser?.role || "User";
   const isAdmin = userRole === "Admin";
@@ -74,6 +76,7 @@ export default function DispatchPage() {
       initialDayFilter={initialDayFilter}
       initialCustomStart={initialCustomStart}
       initialCustomEnd={initialCustomEnd}
+      initialSearch={initialSearch}
     />
   );
 }

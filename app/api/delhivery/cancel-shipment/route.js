@@ -31,8 +31,13 @@ export const POST = withErrorHandling(async (request) => {
   }
 
   if (user.companyId) {
+    // Take the tracking ID off the order and put it back to Active in Dispatch: the In Transit / similar status Delhivery
+    // tracking had set goes too, unless the parcel was already closed out (Delivered / Completed / RTO).
     await mysqlPool.query(
-      "UPDATE order_logistics ol JOIN orders o ON o.guid = ol.orderGuid SET ol.trackingId = NULL WHERE ol.trackingId = ? AND o.companyGuid = ?",
+      `UPDATE order_logistics ol JOIN orders o ON o.guid = ol.orderGuid
+       SET ol.trackingId = NULL,
+           ol.logisticsStatus = IF(ol.logisticsStatus IS NULL OR ol.logisticsStatus NOT IN ('Delivered','Completed','RTO'), NULL, ol.logisticsStatus)
+       WHERE ol.trackingId = ? AND o.companyGuid = ?`,
       [waybill, user.companyId],
     );
   }

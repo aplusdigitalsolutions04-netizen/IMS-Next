@@ -16,6 +16,14 @@ const DEFAULT_SETTINGS = { eway_bill_threshold: 50000 };
 // re-fetching. See [[ims-next-migration]].
 const AppDataContext = createContext(null);
 
+// How the lists stay current: every CHECK seconds the browser asks one tiny question ("has anything changed?" - /api/data-version)
+// and downloads the big lists again only when the answer moved, or after SAFETY seconds in any case. Set
+// NEXT_PUBLIC_DATA_CHECK_SECONDS=0 to go back to downloading everything every 4 seconds.
+const CHECK_SECONDS = Number(process.env.NEXT_PUBLIC_DATA_CHECK_SECONDS ?? 3);
+const SAFETY_SECONDS = Number(process.env.NEXT_PUBLIC_DATA_REFRESH_SECONDS ?? 60);
+const DELTA_POLLING = CHECK_SECONDS > 0;
+const POLL_INTERVAL = DELTA_POLLING ? CHECK_SECONDS * 1000 : 4000;
+
 const getReturnsArray = (payload) => {
   if (Array.isArray(payload)) return payload;
   if (payload && Array.isArray(payload.data)) return payload.data;
@@ -187,7 +195,7 @@ export function AppDataProvider({ children, currentUser }) {
     };
   }, []);
 
-  const POLL_INTERVAL = 4000;
+
   // Minimum gap enforced between two ticks — guards against the burst that
   // "visibilitychange" would otherwise cause: opening/closing a native
   // <input type="file"> picker (e.g. Stock In's invoice upload) toggles tab
@@ -198,15 +206,42 @@ export function AppDataProvider({ children, currentUser }) {
   // interceptor treats any single 401 as "session over" and force-logs-out,
   // even though it was just this passive background refresh.
   const lastTickRef = useRef(0);
+  const busyRef = useRef(false); // a round is still running: the next one waits, so slow answers never pile up
+  const seenVersionRef = useRef(null); // the last "has anything changed?" number this browser saw
+  const lastFullRef = useRef(0);
+  const needFullRef = useRef(false); // the last full download failed: do it again at the next check
 
   const pollTick = useCallback(async () => {
     if (typeof document !== "undefined" && document.hidden) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     lastTickRef.current = Date.now();
-    await loadCoreData();
-    if (dataStatusRef.current.orders) await loadOrdersData();
-    if (dataStatusRef.current.installations || dataStatusRef.current.installationStats) await loadInstallationData();
+    try {
+      let download = !DELTA_POLLING || needFullRef.current;
+      if (DELTA_POLLING) {
+        try {
+          const res = await api.get("/api/data-version", { timeout: 10000 });
+          const v = Number(res?.data?.version);
+          if (seenVersionRef.current !== null && v !== seenVersionRef.current) download = true;
+          seenVersionRef.current = v;
+        } catch {
+          download = true; // could not ask: download, never stay silent
+        }
+        if (!lastFullRef.current) lastFullRef.current = Date.now(); // first check: the first download has just happened
+        if (Date.now() - lastFullRef.current >= SAFETY_SECONDS * 1000) download = true;
+      }
+      if (!download) return;
 
-    realtimeSubscribers.current.forEach((set) => set.forEach((cb) => cb()));
+      lastFullRef.current = Date.now();
+      let ok = await loadCoreData();
+      if (dataStatusRef.current.orders) ok = (await loadOrdersData()) && ok;
+      if (dataStatusRef.current.installations || dataStatusRef.current.installationStats) ok = (await loadInstallationData()) && ok;
+      needFullRef.current = !ok;
+
+      realtimeSubscribers.current.forEach((set) => set.forEach((cb) => cb()));
+    } finally {
+      busyRef.current = false;
+    }
   }, [loadCoreData, loadOrdersData, loadInstallationData]);
 
   useEffect(() => {

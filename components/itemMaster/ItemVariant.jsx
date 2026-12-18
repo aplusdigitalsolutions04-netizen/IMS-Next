@@ -329,7 +329,7 @@ const ItemVariant = () => {
 
   const handleSaveVariant = async () => {
     if (!variantCode.trim()) {
-      Swal.fire("Warning", "Please enter variant code", "warning");
+      Swal.fire("Warning", "Please enter variant name", "warning");
       return;
     }
 
@@ -447,14 +447,14 @@ const ItemVariant = () => {
           </div>
 
           <div className="flex-1 w-full">
-            <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Variant Code <span className="text-slate-400 font-normal normal-case">(Ex: 045-BLACK / 329DW)</span></label>
+            <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Variant Name <span className="text-slate-400 font-normal normal-case">(Ex: 045-BLACK / 329DW)</span></label>
             <input
               type="text"
               value={variantCode}
               onChange={(e) => setVariantCode(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleSaveVariant()}
               className="w-full bg-white border border-slate-300 rounded-xl px-4 py-3 text-slate-800 font-medium focus:ring-2 focus:ring-indigo-100 outline-none transition-all shadow-sm"
-              placeholder="Enter Variant Code"
+              placeholder="Enter Variant Name"
             />
           </div>
 
@@ -576,7 +576,7 @@ const ItemVariant = () => {
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search variant code..."
+            placeholder="Search variant name..."
             className="w-full bg-white border border-slate-300 rounded-xl pl-10 pr-4 py-2.5 text-sm font-medium focus:ring-2 focus:ring-indigo-100 outline-none transition-all shadow-sm"
           />
         </div>
@@ -589,7 +589,7 @@ const ItemVariant = () => {
               <tr className="bg-slate-50 border-b border-slate-200">
 
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider w-12">#</th>
-                <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider">Variant Code</th>
+                <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider">Variant Name</th>
                 {showMrp && <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider text-right">MRP</th>}
                 {showMrp && <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider text-right">Average Price</th>}
                 <th className="py-4 px-6 text-xs font-bold text-slate-500 uppercase tracking-wider text-center">Stock</th>

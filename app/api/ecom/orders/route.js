@@ -69,9 +69,9 @@ export const GET = withErrorHandling(async (request) => {
   if (orders.length) {
     [items] = await mysqlPool.query(
       `SELECT i.guid, i.orderGuid, i.description, i.asin, i.quantity, i.unitPrice, i.totalAmount, i.skuGuid, s.sku, s.pickNote, s.itemVariantId,
-              v.variantName, im.itemName, im.isTrackable AS isSerialized, st.availablePCS,
+              v.variantName, IF(im.itemName = 'SYSTEM_COMBOS', v.variantName, im.itemName) AS itemName, im.isTrackable AS isSerialized, st.availablePCS,
               i.sentVariantId, i.sentQty, i.reasonGuid, i.remark, i.sentSerials, r.name AS reasonName,
-              sv.variantName AS sentVariantName, sim.itemName AS sentItemName, sim.isTrackable AS sentIsSerialized
+              sv.variantName AS sentVariantName, IF(sim.itemName = 'SYSTEM_COMBOS', sv.variantName, sim.itemName) AS sentItemName, sim.isTrackable AS sentIsSerialized
        FROM ecom_order_items i
        LEFT JOIN ecom_sku_master s ON s.guid = i.skuGuid
        LEFT JOIN inventoryitemvariant v ON v.itemVariantId = s.itemVariantId AND v.companyGuid = i.companyGuid

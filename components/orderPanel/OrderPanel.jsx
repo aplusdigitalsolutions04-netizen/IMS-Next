@@ -124,6 +124,12 @@ export default function OrderPanel({ group, initialTab = "details", wide = false
 
           {tab === "details" && (
             <>
+              {o.status === "Send for Billing" && (String(o.sendBackReason || "").trim() || String(o.orderRemarks || "").startsWith("Sent back from Dispatch")) && (
+                <div className="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3">
+                  <p className="text-[10px] font-extrabold uppercase text-amber-700">Sent back from Dispatch{o.sendBackBy ? ` · by ${o.sendBackBy}` : ""}</p>
+                  <p className="text-sm font-semibold text-amber-900 break-words">{String(o.sendBackReason || "").trim() || String(o.orderRemarks).replace(/^Sent back from Dispatch:\s*/, "")}</p>
+                </div>
+              )}
               <Card {...cardProps("basic")} title="Basic information" icon={Info} summary={[o.firmName, fmtDate(o.orderDate)].filter((x) => x && x !== "-").join(" · ")}>
                 <Field label="Order ID">{orderRef}</Field>
                 <Field label="Platform">{o.firmName}</Field>

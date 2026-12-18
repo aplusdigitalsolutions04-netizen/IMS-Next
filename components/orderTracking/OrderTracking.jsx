@@ -179,6 +179,9 @@ export default function OrderTracking({
   const router = useRouter();
   const searchParams = useSearchParams();
   const orderParam = searchParams.get("order");
+  // from a notification (?find=<order id>): show just that order
+  const findParam = searchParams.get("find");
+  useEffect(() => { if (findParam) setSearchTerm(findParam); }, [findParam]);
   const orderUrlRef = useRef({ handled: null, pushed: false, pending: false, closing: false });
   const modalOpenRef = useRef(false);
   const listUrl = () => {
@@ -2813,7 +2816,32 @@ export default function OrderTracking({
 
                       {visibleCols.has("billing") && activeTab === "active" && (
                         <td className="p-4 text-center">
-                          {showBillingBtn ? (
+                          {batch.status === "Draft" ? (
+                            // A draft found through search shows up here in Active: it gets the same Confirm / Send for Billing buttons as the Draft tab
+                            <div className="flex flex-col items-center gap-1.5">
+                              <button
+                                onClick={(e) => { e.stopPropagation(); setConfirmDraftBatch(batch); }}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg hover:bg-emerald-100 font-bold text-xs transition-all whitespace-nowrap"
+                                title="Pick the models and serials and confirm this draft order"
+                              >
+                                <CheckCircle size={12} /> Confirm Order
+                              </button>
+                              {batch.draftSentToBilling ? (
+                                <span className="text-[10px] text-slate-400 font-medium flex items-center gap-1">
+                                  <CheckCircle size={11} className="text-slate-300" /> Sent to Billing
+                                </span>
+                              ) : (
+                                <button
+                                  onClick={(e) => { e.stopPropagation(); handleSendDraftToBilling(batch); }}
+                                  disabled={sendingDraftToBillingId === batch.batchKey}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg hover:bg-indigo-100 font-bold text-xs transition-all disabled:opacity-70 disabled:cursor-not-allowed whitespace-nowrap"
+                                >
+                                  {sendingDraftToBillingId === batch.batchKey ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
+                                  {sendingDraftToBillingId === batch.batchKey ? "Sending..." : "Send for Billing"}
+                                </button>
+                              )}
+                            </div>
+                          ) : showBillingBtn ? (
                             <button
                               onClick={(e) => { e.stopPropagation(); handleSendForBilling(batch); }}
                               disabled={isBillingLoading}

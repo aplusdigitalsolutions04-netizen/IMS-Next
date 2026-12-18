@@ -3,12 +3,15 @@ import React, { useState, useEffect } from 'react';
 import Swal from 'sweetalert2';
 import {
   Layers, Plus, Trash2, Save, Search,
-  ArrowLeft, PackageOpen, List, Edit, Loader2, Type
+  PackageOpen, Edit, Loader2, Minus
 } from 'lucide-react';
 import { inventoryService } from '@/lib/services/inventoryService';
 import { legacyApi } from '@/lib/client/http';
 import Pagination from '../common/Pagination';
 import { useCanDelete } from "@/lib/client/useCanDelete";
+import SideDrawer from '../common/SideDrawer';
+import EmptyState from '../common/EmptyState';
+import { SkeletonRows } from '../common/Skeleton';
 
 const ComboMaster = () => {
   const canDelete = useCanDelete("combo");
@@ -24,6 +27,7 @@ const ComboMaster = () => {
   const [showForm, setShowForm] = useState(false);
   const [viewingCombo, setViewingCombo] = useState(null);
   const [viewingComponents, setViewingComponents] = useState([]);
+  const [comboSearch, setComboSearch] = useState('');
 
   // Pagination states
   const [currentPage, setCurrentPage] = useState(1);
@@ -205,264 +209,75 @@ const ComboMaster = () => {
   const filteredParentVariants = getFilteredVariants(parentSearchTerm);
   const filteredComponentVariants = getFilteredVariants(componentSearchTerm);
 
+  const shownCombos = comboSearch.trim()
+    ? existingCombos.filter((c) => `${c.variantCode || ''} ${c.itemName || ''}`.toLowerCase().includes(comboSearch.trim().toLowerCase()))
+    : existingCombos;
+  const totalQty = components.reduce((s, c) => s + (Number(c.quantity) || 0), 0);
+  const openNew = () => { setShowForm(true); setParentVariant(null); setComboName(''); setComponents([]); setComponentSearchTerm(''); setParentSearchTerm(''); };
+  const closePanel = () => { setShowForm(false); setParentVariant(null); setComboName(''); setComponents([]); setComponentSearchTerm(''); setParentSearchTerm(''); };
+
   return (
-    <div className="bg-white rounded-2xl p-8 shadow-sm border border-slate-100 min-h-screen">
-      <div className="flex items-center justify-between border-b border-slate-100 pb-6 mb-8">
+    <div className="min-h-screen rounded-2xl border border-slate-100 bg-white p-6 shadow-sm md:p-8">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
-          <div className="p-3 bg-fuchsia-50 rounded-xl">
-            <Layers size={28} className="text-fuchsia-600" />
-          </div>
+          <div className="rounded-xl bg-fuchsia-50 p-3"><Layers size={26} className="text-fuchsia-600" /></div>
           <div>
-            <h2 className="text-2xl font-black text-slate-800 tracking-tight">Combo & Pack Master</h2>
-            <p className="text-sm text-slate-500 mt-1 font-medium">Create bundles, kits and &quot;Pack of X&quot; variants</p>
+            <h2 className="text-2xl font-black tracking-tight text-slate-800">Combo &amp; Pack Master</h2>
+            <p className="mt-0.5 text-sm font-medium text-slate-500">Create bundles, kits and &quot;Pack of X&quot; variants &middot; {totalRecords} total</p>
           </div>
         </div>
-        <div className="flex gap-3">
-          {!showForm ? (
-            <button 
-              onClick={() => { setShowForm(true); setParentVariant(null); setComboName(''); setComponents([]); }}
-              className="bg-fuchsia-600 hover:bg-fuchsia-700 text-white px-6 py-2.5 rounded-xl text-sm font-bold flex items-center gap-2 transition-all shadow-md shadow-fuchsia-100"
-            >
-              <Plus size={18} /> Create New Combo
-            </button>
-          ) : (
-            <button 
-              onClick={() => setShowForm(false)}
-              className="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2 transition-all"
-            >
-              <ArrowLeft size={16} /> View List
-            </button>
-          )}
-        </div>
+        <button onClick={openNew} className="flex items-center gap-2 rounded-xl bg-fuchsia-600 px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-fuchsia-100 transition hover:bg-fuchsia-700">
+          <Plus size={18} /> Create New Combo
+        </button>
       </div>
 
-      {showForm ? (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 animate-in fade-in slide-in-from-bottom-4 duration-300">
-          {/* LEFT COLUMN: SETUP */}
-          <div className="lg:col-span-5 space-y-6">
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-6">
-              <h3 className="text-sm font-black text-slate-800 uppercase mb-4 flex items-center gap-2">
-                <Type className="text-fuchsia-600" size={16} /> 1. Name Your Combo
-              </h3>
-              
-              <div className="space-y-4">
-                <div className="relative">
-                  <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 ml-1">Combo / SKU Name</label>
-                  <input
-                    type="text"
-                    autoFocus
-                    className="w-full bg-white border-2 border-fuchsia-100 rounded-xl px-4 py-3 text-slate-800 font-bold focus:ring-2 focus:ring-fuchsia-50 focus:border-fuchsia-400 outline-none transition-all shadow-sm"
-                    placeholder="Example: Set of 3 Black Pens"
-                    value={comboName}
-                    onChange={(e) => setComboName(e.target.value)}
-                  />
-                </div>
-                
-                <div className="relative">
-                  <label className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 ml-1">Search Existing (Optional)</label>
-                  <div className="absolute inset-y-0 left-0 pl-3 pt-6 flex items-start pointer-events-none">
-                    <Search size={16} className="text-slate-300" />
+      <div className="relative mb-4 max-w-md">
+        <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+        <input type="text" value={comboSearch} onChange={(e) => setComboSearch(e.target.value)} placeholder="Search combos on this page..."
+          className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-10 pr-4 text-sm text-slate-800 shadow-sm outline-none focus:border-fuchsia-400" />
+      </div>
+
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <table className="w-full text-left">
+          <thead className="border-b border-slate-200 bg-slate-50">
+            <tr>
+              <th className="w-16 px-6 py-3.5 text-[11px] font-black uppercase tracking-wider text-slate-500">Sr. No.</th>
+              <th className="px-6 py-3.5 text-[11px] font-black uppercase tracking-wider text-slate-500">Combo SKU / Name</th>
+              <th className="px-6 py-3.5 text-center text-[11px] font-black uppercase tracking-wider text-slate-500">Items inside</th>
+              <th className="w-28 px-6 py-3.5 text-center text-[11px] font-black uppercase tracking-wider text-slate-500">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {tableLoading ? <SkeletonRows rows={6} cols={4} /> : shownCombos.map((c, index) => (
+              <tr key={c.itemVariantId} onClick={() => handleEdit(c)}
+                className={`cursor-pointer border-b border-slate-100 transition-colors hover:bg-fuchsia-50/50 ${parentVariant?.itemVariantId === c.itemVariantId && showForm ? 'bg-fuchsia-50' : ''}`}>
+                <td className="px-6 py-4 text-sm text-slate-500">{(currentPage - 1) * pageSize + index + 1}</td>
+                <td className="px-6 py-4">
+                  <div className="font-bold text-slate-800">{c.variantCode}</div>
+                  <div className="text-xs text-slate-400">{c.isCombo || c.itemName === 'SYSTEM_COMBOS' ? 'Combo Product' : c.itemName}</div>
+                </td>
+                <td className="px-6 py-4 text-center">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-100 bg-fuchsia-50 px-3 py-1 text-xs font-black text-fuchsia-700">
+                    {c.componentCount} item{Number(c.componentCount) === 1 ? '' : 's'}
+                  </span>
+                </td>
+                <td className="px-6 py-4" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex items-center justify-center gap-2">
+                    <button onClick={() => handleEdit(c)} className="rounded-lg bg-sky-50 p-2 text-sky-600 transition-colors hover:bg-sky-100" title="Open / edit items"><Edit size={16} /></button>
+                    {canDelete && <button onClick={() => handleDeleteCombo(c.itemVariantId)} className="rounded-lg bg-red-50 p-2 text-red-600 transition-colors hover:bg-red-100" title="Delete Combo"><Trash2 size={16} /></button>}
                   </div>
-                  <input
-                    type="text"
-                    className="w-full bg-white border border-slate-200 rounded-xl pl-9 pr-4 py-2 text-sm text-slate-600 outline-none focus:border-fuchsia-200"
-                    placeholder="Search existing SKU to load..."
-                    value={parentSearchTerm}
-                    onChange={(e) => setParentSearchTerm(e.target.value)}
-                  />
-                  {parentSearchTerm.length > 0 && (
-                    <div className="absolute w-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-20 overflow-hidden">
-                      {filteredParentVariants.map(v => (
-                         <button 
-                           key={v.itemVariantId}
-                           onClick={() => handleSelectParent(v)}
-                           className="w-full flex flex-col items-start px-4 py-2 hover:bg-fuchsia-50 transition-colors border-b border-slate-50 last:border-0"
-                         >
-                           <span className="font-bold text-slate-800 text-xs">{v.variantName} {v.sku ? `(${v.sku})` : ''}</span>
-                           <span className="text-[10px] text-slate-500">{v.itemName}</span>
-                         </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-fuchsia-50 border border-fuchsia-100 rounded-2xl p-6">
-              <h3 className="text-sm font-black text-fuchsia-800 uppercase mb-4 flex items-center gap-2">
-                <PackageOpen className="text-fuchsia-600" size={16} /> 2. Add Component Items
-              </h3>
-              <div className="relative">
-                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                    <Search size={16} className="text-fuchsia-300" />
-                 </div>
-                 <input
-                   type="text"
-                   className="w-full bg-white border border-fuchsia-200 rounded-xl pl-9 pr-4 py-3 text-slate-800 font-medium focus:ring-2 focus:ring-fuchsia-200 outline-none transition-all shadow-sm"
-                   placeholder="Search items to add to combo..."
-                   value={componentSearchTerm}
-                   onChange={(e) => setComponentSearchTerm(e.target.value)}
-                 />
-                 {componentSearchTerm.length > 0 && (
-                   <div className="absolute w-full mt-2 bg-white border border-slate-200 rounded-xl shadow-xl z-20 overflow-hidden">
-                     {filteredComponentVariants.map(v => (
-                        <button 
-                          key={v.itemVariantId}
-                          onClick={() => addComponent(v)}
-                          className="w-full flex flex-col items-start px-4 py-3 hover:bg-fuchsia-50 transition-colors border-b border-slate-50 last:border-0"
-                        >
-                          <span className="font-bold text-slate-800">{v.variantName} {v.sku ? `(${v.sku})` : ''}</span>
-                          <span className="text-xs text-slate-500">{v.itemName}</span>
-                        </button>
-                     ))}
-                   </div>
-                 )}
-              </div>
-            </div>
-          </div>
-
-          {/* RIGHT COLUMN: COMPONENTS */}
-          <div className="lg:col-span-7">
-             <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm flex flex-col h-full min-h-[400px]">
-                <div className="bg-slate-50 px-6 py-4 border-b border-slate-200 flex justify-between items-center">
-                   <h3 className="text-sm font-black text-slate-800 uppercase flex items-center gap-2">
-                      <List className="text-fuchsia-600" size={16} /> Components List
-                   </h3>
-                   <span className="bg-fuchsia-100 text-fuchsia-700 text-[10px] font-black px-2 py-0.5 rounded-full">
-                     {components.length} ITEMS
-                   </span>
-                </div>
-
-                <div className="flex-1 overflow-y-auto p-0">
-                   <table className="w-full text-left">
-                      <thead>
-                         <tr className="border-b border-slate-100">
-                            <th className="py-3 px-6 text-[10px] font-black text-slate-400 uppercase">Item Description</th>
-                            <th className="py-3 px-6 text-[10px] font-black text-slate-400 uppercase text-center">Quantity</th>
-                            <th className="py-3 px-6 text-[10px] font-black text-slate-400 uppercase text-center">Action</th>
-                         </tr>
-                      </thead>
-                      <tbody>
-                         {components.map((c, idx) => (
-                            <tr key={idx} className="border-b border-slate-50 hover:bg-slate-50 transition-colors group">
-                               <td className="py-4 px-6">
-                                  <div className="font-bold text-slate-800 text-sm">{c.variantCode}</div>
-                                  <div className="text-xs text-slate-500">{c.itemName}</div>
-                               </td>
-                               <td className="py-4 px-6">
-                                  <div className="flex items-center justify-center gap-2">
-                                     <input 
-                                        type="number"
-                                        min="1"
-                                        className="w-16 text-center border border-slate-200 rounded-lg py-1 text-sm font-black focus:border-fuchsia-400 outline-none"
-                                        value={c.quantity}
-                                        onChange={(e) => updateQty(c.childVariantId, e.target.value)}
-                                     />
-                                     <span className="text-[10px] font-bold text-slate-400">{c.unitName}</span>
-                                  </div>
-                               </td>
-                               <td className="py-4 px-6 text-center">
-                                  <button 
-                                    onClick={() => removeComponent(c.childVariantId)}
-                                    className="text-slate-300 hover:text-red-500 transition-colors"
-                                  >
-                                     <Trash2 size={18} />
-                                  </button>
-                               </td>
-                            </tr>
-                         ))}
-                         {components.length === 0 && (
-                            <tr>
-                               <td colSpan="3" className="py-20 text-center">
-                                  <PackageOpen size={48} className="mx-auto text-slate-100 mb-4" />
-                                  <div className="text-slate-400 font-medium text-sm">No components added yet</div>
-                               </td>
-                            </tr>
-                         )}
-                      </tbody>
-                   </table>
-                </div>
-
-                <div className="p-6 bg-slate-50 border-t border-slate-100">
-                   <button 
-                     onClick={handleSave}
-                     disabled={loading || components.length === 0 || !comboName}
-                     className="w-full bg-fuchsia-600 hover:bg-fuchsia-700 text-white py-4 rounded-xl font-black flex items-center justify-center gap-2 shadow-lg shadow-fuchsia-100 transition-all hover:-translate-y-0.5 active:scale-95 disabled:opacity-50 disabled:hover:translate-y-0"
-                   >
-                      {loading ? <Loader2 className="animate-spin" size={20} /> : <Save size={20} />}
-                      SAVE COMBO MAPPING
-                   </button>
-                </div>
-             </div>
-          </div>
-        </div>
-      ) : (
-        <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm animate-in fade-in slide-in-from-top-4 duration-300">
-           <table className="w-full text-left">
-              <thead className="bg-slate-50 border-b border-slate-200">
-                 <tr>
-                    <th className="py-4 px-6 text-xs font-black text-slate-500 uppercase">Sr. No.</th>
-                    <th className="py-4 px-6 text-xs font-black text-slate-500 uppercase tracking-wider">Combo SKU / Name</th>
-                    <th className="py-4 px-6 text-xs font-black text-slate-500 uppercase tracking-wider text-center">Items Inside</th>
-                    <th className="py-4 px-6 text-xs font-black text-slate-500 uppercase tracking-wider text-center">Actions</th>
-                 </tr>
-              </thead>
-              <tbody>
-                 {tableLoading ? (
-                    <tr>
-                       <td colSpan="4" className="py-20 text-center">
-                          <Loader2 className="animate-spin mx-auto text-fuchsia-600 mb-2" size={32} />
-                          <span className="text-sm font-medium text-slate-500">Loading combos...</span>
-                       </td>
-                    </tr>
-                 ) : existingCombos.length > 0 ? (
-                    existingCombos.map((c, index) => (
-                       <tr key={c.itemVariantId} className="border-b border-slate-100 hover:bg-slate-50 transition-colors">
-                          <td className="py-4 px-6 text-sm text-slate-600">{(currentPage - 1) * pageSize + index + 1}</td>
-                          <td className="py-4 px-6">
-                             <div className="font-black text-slate-800">{c.variantCode}</div>
-                             <div className="text-xs text-slate-500">{c.itemName === 'SYSTEM_COMBOS' ? 'Combo Product' : c.itemName}</div>
-                          </td>
-                          <td className="py-4 px-6 text-center">
-                             <button 
-                               onClick={() => handleViewComponents(c)}
-                               className="bg-fuchsia-50 text-fuchsia-700 hover:bg-fuchsia-100 px-3 py-1 rounded-full text-xs font-black border border-fuchsia-100 transition-colors"
-                             >
-                                {c.componentCount} Components
-                             </button>
-                          </td>
-                          <td className="py-4 px-6">
-                             <div className="flex items-center justify-center gap-3">
-                                <button 
-                                  onClick={() => handleEdit(c)}
-                                  className="bg-sky-50 text-sky-600 hover:bg-sky-100 p-2 rounded-lg transition-colors"
-                                  title="Edit Components"
-                                >
-                                   <Edit size={18} />
-                                </button>
-                                {canDelete && (
-                                <button 
-                                  onClick={() => handleDeleteCombo(c.itemVariantId)}
-                                  className="bg-red-50 text-red-600 hover:bg-red-100 p-2 rounded-lg transition-colors"
-                                  title="Delete Combo"
-                                >
-                                   <Trash2 size={18} />
-                                </button>
-                                )}
-                             </div>
-                          </td>
-                       </tr>
-                    ))
-                 ) : (
-                    <tr>
-                       <td colSpan="4" className="py-20 text-center">
-                          <div className="text-slate-400 font-medium">No combos found. Start by creating one!</div>
-                       </td>
-                    </tr>
-                 )}
-              </tbody>
-           </table>
-        
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!tableLoading && shownCombos.length === 0 && (
+          <EmptyState icon={Layers} iconClass="text-fuchsia-300"
+            title={comboSearch ? 'No combo matches your search' : 'No combos yet'}
+            hint={comboSearch ? 'Try a different word' : 'Start by creating one'}
+            actionLabel={comboSearch ? 'Clear search' : 'Create New Combo'}
+            onAction={() => (comboSearch ? setComboSearch('') : openNew())} />
+        )}
         <Pagination
           accent="fuchsia"
           currentPage={currentPage}
@@ -472,66 +287,105 @@ const ComboMaster = () => {
           onPageSizeChange={(size) => { setPageSize(size); setCurrentPage(1); }}
         />
       </div>
-      )}
 
-      {/* VIEW COMPONENTS MODAL */}
-      {viewingCombo && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div 
-            className="bg-white rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="bg-fuchsia-600 p-6 flex justify-between items-center">
-              <div className="flex items-center gap-3 text-white">
-                <PackageOpen size={24} />
-                <div>
-                  <h3 className="font-black tracking-tight">{viewingCombo.variantCode}</h3>
-                  <p className="text-[10px] text-fuchsia-100 font-bold uppercase tracking-wider">Items Inside This Bundle</p>
-                </div>
-              </div>
-              <button 
-                onClick={() => setViewingCombo(null)} 
-                className="text-fuchsia-100 hover:text-white transition-colors"
-              >
-                <Plus size={24} className="rotate-45" />
-              </button>
-            </div>
-
-            <div className="p-6">
-              <div className="space-y-3">
-                {viewingComponents.length > 0 ? viewingComponents.map((item, i) => (
-                  <div key={i} className="flex items-center justify-between p-4 bg-slate-50 rounded-2xl border border-slate-100">
-                    <div>
-                      <div className="font-bold text-slate-800">{item.variantCode}</div>
-                      <div className="text-xs text-slate-500">{item.itemName}</div>
-                    </div>
-                    <div className="text-right">
-                      <div className="text-fuchsia-600 font-black text-lg">{item.quantity}</div>
-                      <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{item.unitName || 'PCS'}</div>
-                    </div>
-                  </div>
-                )) : (
-                  <div className="py-10 text-center">
-                    <Loader2 className="animate-spin mx-auto text-fuchsia-600 mb-2" />
-                    <p className="text-sm text-slate-500 font-medium">Fetching details...</p>
+      {/* Create / edit panel */}
+      <SideDrawer
+        open={showForm}
+        onClose={closePanel}
+        widthClass="max-w-xl"
+        title={parentVariant ? 'Edit combo' : 'New combo'}
+        subtitle={parentVariant ? comboName : 'Name it, then add the items inside'}
+        footer={(
+          <>
+            <button onClick={handleSave} disabled={loading || components.length === 0 || !comboName.trim()}
+              className="flex items-center gap-2 rounded-xl bg-fuchsia-600 px-5 py-2.5 text-sm font-black text-white shadow-md shadow-fuchsia-100 transition hover:bg-fuchsia-700 disabled:opacity-50">
+              {loading ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />} Save combo
+            </button>
+            <button onClick={closePanel} className="rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100">Cancel</button>
+            {parentVariant && canDelete && (
+              <button onClick={() => handleDeleteCombo(parentVariant.itemVariantId)} className="ml-auto flex items-center gap-1.5 rounded-xl bg-red-50 px-4 py-2.5 text-sm font-bold text-red-600 hover:bg-red-100"><Trash2 size={15} /> Delete</button>
+            )}
+          </>
+        )}
+      >
+        <div className="space-y-6">
+          <div>
+            <label className="mb-1.5 block text-[11px] font-black uppercase tracking-widest text-slate-400">Combo / SKU name</label>
+            <input type="text" autoFocus value={comboName} onChange={(e) => setComboName(e.target.value)} placeholder="Example: Set of 3 Black Pens"
+              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 font-bold text-slate-800 outline-none focus:border-fuchsia-400 focus:ring-2 focus:ring-fuchsia-50" />
+            {!parentVariant && (
+              <div className="mt-3">
+                <input type="text" value={parentSearchTerm} onChange={(e) => setParentSearchTerm(e.target.value)} placeholder="Or load an existing SKU to start from..."
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-600 outline-none focus:border-fuchsia-300" />
+                {parentSearchTerm.length > 0 && (
+                  <div className="mt-1 max-h-48 overflow-y-auto rounded-lg border border-slate-200">
+                    {filteredParentVariants.length === 0 && <div className="px-3 py-2 text-xs text-slate-400">No match</div>}
+                    {filteredParentVariants.map((v) => (
+                      <button key={v.itemVariantId} onClick={() => handleSelectParent(v)} className="flex w-full flex-col items-start border-b border-slate-50 px-3 py-2 text-left last:border-0 hover:bg-fuchsia-50">
+                        <span className="text-xs font-bold text-slate-800">{v.variantName} {v.sku ? `(${v.sku})` : ''}</span>
+                        <span className="text-[10px] text-slate-500">{v.itemName}</span>
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
+            )}
+          </div>
 
-              <button 
-                onClick={() => setViewingCombo(null)}
-                className="w-full mt-6 bg-slate-800 hover:bg-slate-900 text-white py-3.5 rounded-xl font-bold transition-all"
-              >
-                Close View
-              </button>
+          <div>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[11px] font-black uppercase tracking-widest text-slate-400">Items inside</span>
+              <span className="text-[11px] font-bold text-slate-500">{components.length} item{components.length === 1 ? '' : 's'} &middot; {totalQty} pcs</span>
+            </div>
+            <div className="space-y-2">
+              {components.map((c) => (
+                <div key={c.childVariantId} className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-bold text-slate-800">{c.variantCode}</div>
+                    <div className="truncate text-xs text-slate-400">{c.itemName}</div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button type="button" onClick={() => updateQty(c.childVariantId, Math.max(1, (Number(c.quantity) || 1) - 1))} className="flex h-7 w-7 items-center justify-center rounded-md bg-slate-100 text-slate-600 hover:bg-slate-200" aria-label="Less"><Minus size={13} /></button>
+                    <input type="number" min="1" value={c.quantity} onChange={(e) => updateQty(c.childVariantId, e.target.value)} className="w-12 rounded-md border border-slate-200 py-1 text-center text-sm font-black outline-none focus:border-fuchsia-400" />
+                    <button type="button" onClick={() => updateQty(c.childVariantId, (Number(c.quantity) || 0) + 1)} className="flex h-7 w-7 items-center justify-center rounded-md bg-slate-100 text-slate-600 hover:bg-slate-200" aria-label="More"><Plus size={13} /></button>
+                    <span className="w-9 pl-1 text-[10px] font-bold uppercase text-slate-400">{c.unitName}</span>
+                  </div>
+                  <button onClick={() => removeComponent(c.childVariantId)} className="text-slate-300 hover:text-red-500" title="Remove"><Trash2 size={16} /></button>
+                </div>
+              ))}
+              {components.length === 0 && <div className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-sm text-slate-400">No items yet. Search below and click an item to add it.</div>}
             </div>
           </div>
+
+          <div>
+            <label className="mb-1.5 block text-[11px] font-black uppercase tracking-widest text-slate-400">Add item</label>
+            <div className="relative">
+              <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-300" />
+              <input type="text" value={componentSearchTerm} onChange={(e) => setComponentSearchTerm(e.target.value)} placeholder="Search item or variant name..."
+                className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-9 pr-4 text-sm outline-none focus:border-fuchsia-400" />
+            </div>
+            {componentSearchTerm.length > 0 && (
+              <div className="mt-1 max-h-64 overflow-y-auto rounded-xl border border-slate-200">
+                {filteredComponentVariants.length === 0 && <div className="px-4 py-3 text-sm text-slate-400">No match</div>}
+                {filteredComponentVariants.map((v) => {
+                  const added = components.some((x) => x.childVariantId === v.itemVariantId);
+                  return (
+                    <button key={v.itemVariantId} onClick={() => addComponent(v)} className="flex w-full items-center justify-between gap-3 border-b border-slate-50 px-4 py-2.5 text-left last:border-0 hover:bg-fuchsia-50">
+                      <span>
+                        <span className="block text-sm font-bold text-slate-800">{v.variantName} {v.sku ? `(${v.sku})` : ''}</span>
+                        <span className="text-xs text-slate-500">{v.itemName}</span>
+                      </span>
+                      {added ? <span className="text-[10px] font-bold text-emerald-600">Added</span> : <Plus size={16} className="text-fuchsia-500" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
-      )}
+      </SideDrawer>
     </div>
   );
 };
 
 export default ComboMaster;
-
-

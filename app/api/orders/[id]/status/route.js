@@ -20,6 +20,8 @@ export const PUT = withErrorHandling(async (request, { params }) => {
     await mysqlPool.query("UPDATE orders SET status=?,isDeleted=1,cancellationReason=?,cancelledBy=?,cancelledAt=NOW() WHERE guid=? AND companyGuid=?", [status, reason || "No reason", cancelledBy || user.username || user.fullName || "Unknown", orderGuid, user.companyId]);
   } else {
     await mysqlPool.query("UPDATE orders SET status=? WHERE guid=? AND isDeleted=0 AND companyGuid=?", [status, orderGuid, user.companyId]);
+    // the "sent back" note stays only while the order waits in Billing
+    if (status !== "Send for Billing") { try { await mysqlPool.query("UPDATE orders SET sendBackReason = NULL, sendBackBy = NULL, sendBackAt = NULL WHERE guid=? AND companyGuid=?", [orderGuid, user.companyId]); } catch { /* column appears with the first send-back */ } }
   }
   recordOrderEvent({
     companyGuid: user.companyId, orderGuid, actor: user.username || user.fullName,

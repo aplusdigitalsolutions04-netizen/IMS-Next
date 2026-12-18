@@ -22,6 +22,7 @@ import OrderStageRemarks from "@/components/common/OrderStageRemarks";
 import DispatchMailModal from "@/components/dispatch/DispatchMailModal";
 import MasterDropdown from "@/components/common/MasterDropdown";
 import BookingConfirmModal from "@/components/common/BookingConfirmModal";
+import ParcelDetailsModal from "@/components/dispatch/ParcelDetailsModal";
 import DayFilterSelect from "@/components/common/DayFilterSelect";
 import { getDayFilterRange, isWithinDayFilter } from "@/lib/client/dayFilter";
 import { getDeadlineUrgency, DeadlineBadge, StatCard } from "./parts";
@@ -32,7 +33,7 @@ import FreightCompare from "./FreightCompare";
 import WeightLimitNote, { COURIER_WEIGHT_LIMITS } from "./WeightLimitNote";
 import Pagination from "@/components/common/Pagination";
 import OrderPanel from "@/components/orderPanel/OrderPanel";
-import AccordionSection from "@/components/common/AccordionSection";
+import AccordionSection, { isNextChecking } from "@/components/common/AccordionSection";
 import { statusChipClass } from "@/components/orderTracking/helpers";
 import FilterChips from "@/components/common/FilterChips";
 import EmptyState from "@/components/common/EmptyState";
@@ -159,6 +160,7 @@ export default function Dispatch({
   initialDayFilter = "all",
   initialCustomStart = "",
   initialCustomEnd = "",
+  initialSearch = "",
 }) {
   const toast = useToast();
   const [activeTabView, setActiveTabView] = useState("active");
@@ -167,7 +169,9 @@ export default function Dispatch({
   // const [selectedBatch, setSelectedBatch] = useState(null);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [selectedIndices, setSelectedIndices] = useState([]);
-  const [searchTerm, setSearchTerm] = useState("");
+  const [searchTerm, setSearchTerm] = useState(initialSearch || "");
+  // opened again from another notification while this page is already showing: follow it
+  useEffect(() => { if (initialSearch) setSearchTerm(initialSearch); }, [initialSearch]);
   const [platformFilter, setPlatformFilter] = useState("All");
   // Delivery platform = the courier/delivery partner on the shipment.
   const [freightFilter, setFreightFilter] = useState("All"); // "All" | "added" | "none": is freight added on the order
@@ -225,6 +229,8 @@ export default function Dispatch({
   const [pickupForm, setPickupForm] = useState({ pickupDate: "", pickupTime: "", packageCount: "1" });
   const [pickupLocations, setPickupLocations] = useState([]);
   const [pickupLocation, setPickupLocation] = useState("");
+  // Delhivery B2C "Change sender": null = the shipper saved in Courier Settings; an object = this shipment goes out under these seller details.
+  const [sellerOverride, setSellerOverride] = useState(null);
   const [addingPickup, setAddingPickup] = useState(false);
   const [showAddPickup, setShowAddPickup] = useState(false);
   const [newPickupName, setNewPickupName] = useState("");
@@ -233,6 +239,10 @@ export default function Dispatch({
   const [bookingStatus, setBookingStatus] = useState(null);
   // Shows the "book this shipment, it costs about ₹X" box and waits for the answer (true = confirmed).
   const askBookingConfirm = (details) => new Promise((resolve) => setBookingConfirm({ ...details, resolve }));
+  // popup asking for the parcel weight / size when Item Master has none (resolves with { weightGrams, dims } or null when cancelled)
+  const [parcelAsk, setParcelAsk] = useState(null);
+  const askParcelDetails = (details) => new Promise((resolve) => setParcelAsk({ ...details, resolve }));
+  const answerParcel = (value) => { parcelAsk?.resolve(value); setParcelAsk(null); };
   const answerBooking = (yes) => { bookingConfirm?.resolve(yes); setBookingConfirm(null); };
   const [b2bPendingJob, setB2bPendingJob] = useState("");
   // Other kinds of box in the same shipment (a different weight and size): [{ count, weightKg (of those boxes together), l, b, h }].
@@ -443,6 +453,7 @@ export default function Dispatch({
       const matchesSearch = (
         (d.firmName || "").toLowerCase().includes(term) ||
         (d.customerName || d.customer || "").toLowerCase().includes(term) ||
+        String(d.orderid || "").toLowerCase().includes(term) ||
         (serial || "").toLowerCase().includes(term) ||
         (d.trackingId || "").toLowerCase().includes(term) ||
         (d.modelName || "").toLowerCase().includes(term)
@@ -962,6 +973,9 @@ export default function Dispatch({
   const [logSec, setLogSec] = useState({ details: true, courier: false, delivery: false, packaging: false });
   // Only one section is open at a time: opening one closes the others.
   const toggleLogSec = (k) => setLogSec((p) => ({ details: false, courier: false, delivery: false, packaging: false, [k]: !p[k] }));
+  // "Next" button of a section: open the next one that is on screen (Dispatch details > Courier booking > Delivery proof, when shown > Packaging)
+  const goLogNext = (to) => setLogSec({ details: false, courier: false, delivery: false, packaging: false, [to]: true });
+  const afterCourierSec = logisticsForm.logisticsStatus === "Delivered" ? "delivery" : "packaging";
   const lastAutoFreight = useRef("");
   const estimateFreight = useCallback(async () => {
     const weightGrams = b2bTotalGrams;
@@ -1184,26 +1198,21 @@ export default function Dispatch({
     // Last check before booking: what it will cost (Delhivery's own estimate), and a yes from the person.
     let weightGrams = indiaPostSuggestion?.weight ? Number(indiaPostSuggestion.weight) : 0;
     let weightTyped = false;
-    if (!(weightGrams > 0)) {
-      const typed = window.prompt("Item Master has no weight for this order. Enter the parcel weight in grams (for example 750):", "500");
-      const n = Math.round(Number(String(typed ?? "").replace(/[^\d.]/g, "")));
-      if (!typed || !(n >= 1 && n <= 35000)) {
-        toast.warning("The parcel weight (1 to 35000 g) is needed to book the shipment.");
-        setIsCreatingShipment(false);
-        return;
-      }
-      weightGrams = n;
-      weightTyped = true;
-      if (n > 15000) toast.warning("Delhivery B2C: the maximum weight is 15 kg. This parcel is over it; check with Delhivery before booking.");
-    }
     let dimensionsCm = indiaPostSuggestion?.length && indiaPostSuggestion?.breadth && indiaPostSuggestion?.height
       ? { l: Number(indiaPostSuggestion.length), b: Number(indiaPostSuggestion.breadth), h: Number(indiaPostSuggestion.height) } : undefined;
     let dimsTyped = false;
-    if (!dimensionsCm) {
-      // the size is optional for the booking, but with it the rate is right and it can be kept for next time
-      const typed = window.prompt("Item Master has no parcel size. Enter length x width x height in cm (for example 30x20x15), or leave empty to skip:", "");
-      const nums = String(typed || "").match(/\d+(?:\.\d+)?/g);
-      if (nums && nums.length === 3 && nums.every((n) => Number(n) > 0)) { dimensionsCm = { l: Number(nums[0]), b: Number(nums[1]), h: Number(nums[2]) }; dimsTyped = true; }
+    if (!(weightGrams > 0) || !dimensionsCm) {
+      // Item Master is missing the weight and/or the size: one popup asks for what is missing (the size is optional for the booking,
+      // but with it the rate is right and it can be kept for next time).
+      const got = await askParcelDetails({ needWeight: !(weightGrams > 0), needSize: !dimensionsCm, weight: weightGrams > 0 ? String(weightGrams) : "", dims: dimensionsCm || null, maxGrams: 35000,
+        maxNote: "Delhivery B2C: the maximum weight is 15 kg (15000 g)." });
+      if (!got) { setIsCreatingShipment(false); return; }
+      if (!(weightGrams > 0)) {
+        weightGrams = got.weightGrams;
+        weightTyped = true;
+        if (weightGrams > 15000) toast.warning("Delhivery B2C: the maximum weight is 15 kg. This parcel is over it; check with Delhivery before booking.");
+      }
+      if (!dimensionsCm && got.dims) { dimensionsCm = got.dims; dimsTyped = true; }
     }
     let estimate = null, serviceable = true, estNote = weightTyped ? `Surface estimate from Delhivery for the ${weightGrams} g you entered.` : "Surface estimate from Delhivery.";
     try {
@@ -1242,6 +1251,7 @@ export default function Dispatch({
         weightGrams,
         dimensionsCm,
         pickupLocation: pickupLocation || undefined,
+        ...(sellerOverride ? { sellerName: sellerOverride.name, sellerAddress: sellerOverride.address, sellerGst: sellerOverride.gst } : {}),
       };
       const result = await printerService.createShipment(payload);
       setLogisticsForm((prev) => ({ ...prev, trackingId: result.waybill }));
@@ -1514,8 +1524,8 @@ export default function Dispatch({
               )}
             </div>
           </div>
-            <form onSubmit={handleSaveLogistics} onInvalidCapture={() => setLogSec({ details: true, courier: true, delivery: true, packaging: true })} className="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 space-y-3">
-              <AccordionSection icon={Truck} title="Dispatch details" summary={[logisticsForm.courierPartner, logisticsForm.logisticsStatus].filter(Boolean).join(" · ")} required open={logSec.details} onToggle={() => toggleLogSec("details")}>
+            <form onSubmit={handleSaveLogistics} onInvalidCapture={() => { if (!isNextChecking()) setLogSec({ details: true, courier: true, delivery: true, packaging: true }); }} className="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 space-y-3">
+              <AccordionSection icon={Truck} title="Dispatch details" summary={[logisticsForm.courierPartner, logisticsForm.logisticsStatus].filter(Boolean).join(" · ")} required open={logSec.details} onToggle={() => toggleLogSec("details")} nextTitle="Courier booking & tracking" onNext={() => goLogNext("courier")}>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Dispatch Date</label>
@@ -1586,7 +1596,7 @@ export default function Dispatch({
                 />
               )}
               </AccordionSection>
-              <AccordionSection icon={Package} title="Courier booking & tracking" summary={logisticsForm.trackingId ? `Tracking ID ${logisticsForm.trackingId}` : ""} open={logSec.courier} onToggle={() => toggleLogSec("courier")}>
+              <AccordionSection icon={Package} title="Courier booking & tracking" summary={logisticsForm.trackingId ? `Tracking ID ${logisticsForm.trackingId}` : ""} open={logSec.courier} onToggle={() => toggleLogSec("courier")} nextTitle={afterCourierSec === "delivery" ? "Delivery proof (POD)" : "Packaging & installation"} onNext={() => goLogNext(afterCourierSec)}>
               {isDelhiveryCourier && (
                 <div>
                   <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Delhivery Service{logisticsForm.trackingId ? " (of this tracking ID)" : ""}</label>
@@ -1625,6 +1635,21 @@ export default function Dispatch({
                       + New location
                     </button>
                   </div>
+                  {!isB2B && (
+                    <div className="mt-2">
+                      <button type="button" onClick={() => setSellerOverride(sellerOverride ? null : { name: "", address: "", gst: "" })} className="text-xs font-semibold text-indigo-600 hover:underline">
+                        {sellerOverride ? "Use saved sender" : "Change sender"}
+                      </button>
+                      {sellerOverride && (
+                        <div className="mt-2 rounded-xl border border-indigo-100 bg-indigo-50/40 p-3 space-y-2">
+                          <p className="text-[10px] text-slate-500">Only for this shipment (seller name / address / GST printed on the label). Leave a box empty to keep the saved one. Courier Settings is not changed.</p>
+                          <input className="w-full border p-2 rounded-lg text-xs bg-white" placeholder="Sender name" value={sellerOverride.name} onChange={(e) => setSellerOverride((p) => ({ ...p, name: e.target.value }))} />
+                          <textarea className="w-full border p-2 rounded-lg text-xs bg-white resize-none" rows="2" placeholder="Sender address" value={sellerOverride.address} onChange={(e) => setSellerOverride((p) => ({ ...p, address: e.target.value }))} />
+                          <input className="w-full border p-2 rounded-lg text-xs bg-white" placeholder="Sender GST (optional)" value={sellerOverride.gst} onChange={(e) => setSellerOverride((p) => ({ ...p, gst: e.target.value }))} />
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {showAddPickup && (
                     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4" onClick={() => !addingPickup && setShowAddPickup(false)}>
                       <div className="w-full max-w-md bg-white rounded-2xl shadow-xl p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
@@ -1833,6 +1858,18 @@ export default function Dispatch({
                 )}
               </div>
 
+              <ParcelDetailsModal
+                key={parcelAsk ? "open" : "closed"}
+                open={!!parcelAsk}
+                needWeight={parcelAsk?.needWeight}
+                needSize={parcelAsk?.needSize}
+                weight={parcelAsk?.weight}
+                dims={parcelAsk?.dims}
+                maxGrams={parcelAsk?.maxGrams}
+                maxNote={parcelAsk?.maxNote}
+                onSubmit={answerParcel}
+                onCancel={() => answerParcel(null)}
+              />
               <BookingConfirmModal
                 open={!!bookingConfirm}
                 title={bookingConfirm?.title}
@@ -1901,7 +1938,7 @@ export default function Dispatch({
               </AccordionSection>
 
               {logisticsForm.logisticsStatus === "Delivered" && (
-                <AccordionSection icon={UploadCloud} title="Delivery proof (POD)" summary={logisticsForm.podFile ? logisticsForm.podFile.name : (logisticsForm.existingPodName ? "POD uploaded" : "")} required open={logSec.delivery} onToggle={() => toggleLogSec("delivery")}>
+                <AccordionSection icon={UploadCloud} title="Delivery proof (POD)" summary={logisticsForm.podFile ? logisticsForm.podFile.name : (logisticsForm.existingPodName ? "POD uploaded" : "")} required open={logSec.delivery} onToggle={() => toggleLogSec("delivery")} nextTitle="Packaging & installation" onNext={() => goLogNext("packaging")}>
                 <div className="p-4 bg-orange-50 rounded-2xl border border-orange-100">
                   <label className="block text-xs font-bold text-orange-700 mb-2 uppercase tracking-wide flex items-center gap-2">
                     <UploadCloud size={14} /> Delivery Proof (POD)
