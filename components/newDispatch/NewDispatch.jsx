@@ -1361,6 +1361,9 @@ export default function NewDispatch({
                       type="button"
                       onClick={() => {
                         setActiveTab(tab.id);
+                        // Mixed Items takes both kinds: a non-serialized choice made on Single / Bulk must not hide the scanner here
+                        // (unless the platform itself is non-serialized only).
+                        if (tab.id === "mixed" && getSelectedPlatformConfig()?.itemTypeMode !== "nonSerialized") setItemType("serialized");
                         setError("");
                         setBatchList([]);
                         setLastDateManuallySet(false);
@@ -2488,7 +2491,7 @@ export default function NewDispatch({
                   )}
 
                 {/* ═══ Non-Serialized Item Section ═══ */}
-                {itemType === "nonSerialized" && activeTab !== "multiple" && (
+                {itemType === "nonSerialized" && activeTab !== "multiple" && activeTab !== "mixed" && (
                   <div className="space-y-3">
                     <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
                       <div className="p-1.5 bg-amber-100 rounded-lg">
