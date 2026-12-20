@@ -10,10 +10,11 @@ import {
   Package, Tags, Ruler, Link2, Layers, Wrench, Users as UsersIcon, History, User, Briefcase, ChevronDown,
   ShoppingCart, Warehouse, ChevronRight, PanelLeftClose, Settings, Camera, ShieldAlert, Mail, MailCheck, Box,
   Building2, Inbox, Send, UploadCloud, Ban, ArrowRightLeft, DatabaseBackup, ShieldHalf, Globe, HardDrive,
-  Activity, Plus, PackageCheck, CheckCircle2, XCircle, Sparkles, Database, Tag, ShieldCheck, ListChecks, KeyRound, ClipboardList, BookOpen, Barcode, Trash2, HardHat, BarChart3, Clock, ShoppingBag, Store, FileSignature,
+  Activity, Plus, PackageCheck, CheckCircle2, XCircle, Sparkles, Database, Tag, ShieldCheck, ListChecks, KeyRound, ClipboardList, BookOpen, Barcode, Trash2, HardHat, BarChart3, Clock, ShoppingBag, Store, FileSignature, LayoutList,
 } from "lucide-react";
 import { useCompany } from "@/lib/client/CompanyContext";
 import api from "@/lib/client/apiClient";
+import { mergeCustomPages, applyMenuPrefs } from "@/lib/client/customMenu";
 
 /* =====================================================================================================================
    Sidebar menu configuration.
@@ -143,6 +144,7 @@ export const MAIN_MENU = [
     children: [
       { id: "oemMaster", label: "OEM Master", icon: Factory, permission: "clientMaster" },
       { id: "installerMaster", label: "Installer Master", icon: HardHat, permission: "clientMaster" },
+      { id: "vendorDirectory", label: "Vendor Details", icon: UsersIcon, permission: "vendorDirectory" },
       { id: "contracts-groups", label: "Contract Groups", icon: Layers, path: "/contracts/groups", permission: "contractGroups", exact: true },
     ],
   },
@@ -167,6 +169,7 @@ export const SETTINGS_MENU = [
       { id: "dayFilterSettings", label: "Time Filter", icon: Clock, path: "/dayFilterSettings", adminOnly: true },
       { id: "contractWorkflowSetup", label: "Workflow Setup", icon: Settings2, path: "/contractWorkflowSetup", permission: "contracts" },
       { id: "stockCheckSetup", label: "Stock Check Setup", icon: Package, path: "/stockCheckSetup", adminOnly: true },
+      { id: "customPagesSetup", label: "Custom Pages", icon: LayoutList, adminOnly: true },
       { id: "aiSettings", label: "AI Settings", icon: Sparkles, permission: "aiSettings" },
     ],
   },
@@ -185,6 +188,7 @@ export const SETTINGS_MENU = [
     children: [
       { id: "deliveryPartnerMaster", label: "Delivery Partners", icon: Truck, permission: "deliveryPartnerMaster" },
       { id: "courierSettings", label: "Courier Settings", icon: Truck, permission: "deliveryPartnerMaster" },
+      { id: "courierAccounts", label: "Courier Accounts", icon: Truck, adminOnly: true },
       { id: "delhiveryLog", label: "Delhivery Log", icon: Activity, adminOnly: true },
     ],
   },
@@ -227,7 +231,7 @@ export const SETTINGS_MENU = [
 ];
 
 // The pages that open the Settings sidebar (same list as before)
-const SETTINGS_TABS = ["delhiveryLog", "brandWarranty", "contractWorkflowSetup", "dashboardPhoto", "dayFilterSettings", "stockCheckSetup", "companyMaster", "users", "roles", "newUserWelcome", "userActivity", "auditTrail", "profile", "preferences", "userGuide", "settings", "notifications", "warrantyEmail", "emailAccounts", "emailTemplates", "dispatchMails", "courierSettings", "apiLogs", "backupRestore", "rateLimitSettings", "aiSettings", "loginOtpSettings", "platformMaster", "deliveryPartnerMaster", "clientMaster", "carePackMaster", "googleDrive", "deletedItems", "dataRetention"];
+const SETTINGS_TABS = ["delhiveryLog", "brandWarranty", "contractWorkflowSetup", "dashboardPhoto", "dayFilterSettings", "stockCheckSetup", "companyMaster", "users", "roles", "newUserWelcome", "userActivity", "auditTrail", "profile", "preferences", "userGuide", "settings", "notifications", "warrantyEmail", "emailAccounts", "emailTemplates", "dispatchMails", "courierSettings", "courierAccounts", "customPagesSetup", "apiLogs", "backupRestore", "rateLimitSettings", "aiSettings", "loginOtpSettings", "platformMaster", "deliveryPartnerMaster", "clientMaster", "carePackMaster", "googleDrive", "deletedItems", "dataRetention"];
 
 const byOrder = (a, b) => a.order - b.order;
 // Which section label each main-menu entry sits under (an entry without `section` continues the one above it), so a label stays
@@ -265,6 +269,10 @@ export default function Sidebar({ currentUser, isAdmin, hasPermission = () => fa
     setFavIds(next);
     savePrefs({ favourites: next }).catch(() => {});
   };
+  // My Preferences > Arrange my menu
+  const [menuPrefs, setMenuPrefs] = useState({});
+  useEffect(() => { const p = getPrefs(); setMenuPrefs({ menuOrder: p.menuOrder, menuHidden: p.menuHidden }); }, []);
+  useEffect(() => onPrefsChange((p) => setMenuPrefs({ menuOrder: p?.menuOrder, menuHidden: p?.menuHidden })), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteIdx, setPaletteIdx] = useState(0);
@@ -307,6 +315,14 @@ export default function Sidebar({ currentUser, isAdmin, hasPermission = () => fa
   // No fallback to a fixed image here on purpose: a company without its own logo must not show another company's logo.
   const logoSrc = activeCompany?.logoFilename ? `/uploads/${activeCompany.logoFilename}` : null;
   const [expandedMenus, setExpandedMenus] = useState({});
+  const [customPages, setCustomPages] = useState([]);
+  useEffect(() => {
+    let live = true;
+    const load = async () => { try { const r = await api.get("/custom-pages"); if (live) setCustomPages(r.data.pages || []); } catch { if (live) setCustomPages([]); } };
+    load();
+    window.addEventListener("custom-pages-changed", load);
+    return () => { live = false; window.removeEventListener("custom-pages-changed", load); };
+  }, [activeCompany?.guid]);
 
   const activeTab = pathname.split("/")[1] || "dashboard";
 
@@ -314,8 +330,11 @@ export default function Sidebar({ currentUser, isAdmin, hasPermission = () => fa
   const allowed = (e) => (e.adminOnly ? !!isAdmin : e.permission ? hasPermission(e.permission) : true) && (e.id !== "quotations" || quotationsOn) && (!String(e.id).startsWith("shopify") || shopifyOn);
   const visibleChildren = (e) => (e.children || []).filter(allowed);
   const visible = (e) => (e.children ? visibleChildren(e).length > 0 : allowed(e));
-  const mainVisible = MAIN_MENU.filter(visible).sort(byOrder);
-  const settingsVisible = SETTINGS_MENU.filter(visible).sort(byOrder);
+  // The pages an Admin designed in Custom Pages (only the ones this person may open come back from the server) form one more group.
+  const fullMainMenu = applyMenuPrefs(mergeCustomPages(MAIN_MENU, customPages), menuPrefs);
+  const fullSettingsMenu = applyMenuPrefs(SETTINGS_MENU, menuPrefs);
+  const mainVisible = fullMainMenu.filter(visible).sort(byOrder);
+  const settingsVisible = fullSettingsMenu.filter(visible).sort(byOrder);
   // Every page this person can open, as a flat list: for the stars and for the command bar.
   const flatPages = (menu, area) => {
     const out = [];
@@ -341,12 +360,20 @@ export default function Sidebar({ currentUser, isAdmin, hasPermission = () => fa
 
   // ---- active state
   const childActive = (c) => (c.exact ? pathname === childPath(c) || (c.id === "shopifyOrders" && pathname === "/shopifyOrders/create") : activeTab === c.id);
-  const entryActive = (e) => (e.children ? (e.tab ? activeTab === e.tab : false) || e.children.some(childActive) : (e.tab || e.id) === activeTab);
+  // A page can share its first path word with another group (Contract Groups is /contracts/groups but lives in OEM & Groups): the group
+  // that lists the page itself wins over a group that only matches by the path's first word.
+  const exactOwner = (menu) => menu.find((g) => g.children && g.children.some((c) => c.exact && pathname === childPath(c)));
+  const entryActive = (e) => {
+    if (!e.children) return (e.tab || e.id) === activeTab;
+    const owner = exactOwner(SETTINGS_TABS.includes(activeTab) ? fullSettingsMenu : fullMainMenu);
+    if (owner && owner.id !== e.id) return false;
+    return (e.tab ? activeTab === e.tab : false) || e.children.some(childActive);
+  };
 
   // Only one group is open at a time. Landing on (or reloading) a page opens the group it lives in.
   const toggleGroup = (id) => setExpandedMenus((prev) => (prev[id] ? {} : { [id]: true }));
   const groupOfActive = () => {
-    const menu = SETTINGS_TABS.includes(activeTab) ? SETTINGS_MENU : MAIN_MENU;
+    const menu = SETTINGS_TABS.includes(activeTab) ? fullSettingsMenu : fullMainMenu;
     const hit = menu.find((e) => e.children && visible(e) && entryActive(e));
     return hit ? hit.id : null;
   };

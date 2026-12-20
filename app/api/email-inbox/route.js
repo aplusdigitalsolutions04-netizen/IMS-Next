@@ -3,6 +3,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requirePermission, isSuperUser } from "@/lib/auth";
 import { normalizeRole } from "@/lib/helpers";
 import { withErrorHandling } from "@/lib/apiResponse";
+import { senderRuleExclusion } from "@/lib/emailSenderRules";
 import { ensureEmailAccountsOwnerColumn, ensureEmailAccountsSharedColumn } from "@/lib/emailAccountsMigration";
 
 export const GET = withErrorHandling(async (request) => {
@@ -24,6 +25,10 @@ export const GET = withErrorHandling(async (request) => {
     clause += " AND (a.createdBy = ? OR JSON_CONTAINS(a.sharedWith, JSON_QUOTE(?)))";
     params.push(user.id, String(user.id));
   }
+  // mails an Admin kept for other people only (Email Accounts > sender rules)
+  const rule = await senderRuleExclusion(user, isSuperUser(normalizeRole(user.role)));
+  clause += rule.sql;
+  params.push(...rule.params);
 
   // Each company sees its own mailbox mail. A mail saved without a company takes the company of the mailbox it came from, and a
   // mailbox that belongs to no company is for every company. An Admin can look at every company with ?all=1.

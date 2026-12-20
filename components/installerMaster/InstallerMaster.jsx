@@ -133,6 +133,110 @@ function ItemPicker({ items, onChange }) {
 }
 
 // Popup with every department & fees line of one technician, and the items of each.
+// A cell that can hold several values (states, cities, addresses): what was typed for the technician first, then what the installation jobs show.
+// One value is shown plainly; more than one shows the first with a "+N" button that opens the rest.
+function Multi({ stored, derived, icon = false, clamp = false }) {
+  const [open, setOpen] = useState(false);
+  const all = [...new Set([stored, ...(derived || [])].map((x) => String(x || "").trim()).filter(Boolean))];
+  if (!all.length) return "-";
+  const first = clamp ? <span className="line-clamp-2" title={all[0]}>{all[0]}</span> : <span className="inline-flex items-center gap-1">{icon && <MapPin size={12} className="text-slate-400" />}{all[0]}</span>;
+  return (
+    <div>
+      <div className="flex items-start gap-1.5">
+        {first}
+        {all.length > 1 && <button type="button" onClick={() => setOpen((o) => !o)} title={open ? "Show less" : all.slice(1).join("\n")} className="shrink-0 rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100">{open ? "less" : `+${all.length - 1}`}</button>}
+      </div>
+      {open && <ul className="mt-1 space-y-0.5 text-xs text-slate-500">{all.slice(1).map((x) => <li key={x} className={clamp ? "" : "whitespace-nowrap"}>{x}</li>)}</ul>}
+    </div>
+  );
+}
+
+const STATUS_STYLE = {
+  Working: "border-amber-200 bg-amber-50 text-amber-700",
+  Free: "border-emerald-200 bg-emerald-50 text-emerald-700",
+  "No jobs yet": "border-slate-200 bg-slate-50 text-slate-500",
+};
+const JOB_STYLE = { completed: "bg-emerald-100 text-emerald-700", pending: "bg-amber-100 text-amber-700", scheduled: "bg-sky-100 text-sky-700", "in progress": "bg-violet-100 text-violet-700" };
+const day = (v) => (v ? fmtDate(String(v).slice(0, 10)) : "-");
+
+// The technician's installations: addresses worked at, a state-wise breakdown (click a state to see only its jobs) and every past job.
+function WorkSection({ row }) {
+  const [data, setData] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [state, setState] = useState("");
+  useEffect(() => {
+    let alive = true;
+    installerService.work(row.guid).then((d) => { if (alive) setData(d); }).catch(() => { if (alive) setFailed(true); });
+    return () => { alive = false; };
+  }, [row.guid]);
+
+  if (failed) return <p className="text-xs text-rose-600">Could not load the work history.</p>;
+  if (!data) return <div className="flex justify-center py-6"><Loader2 className="animate-spin text-slate-400" size={18} /></div>;
+  const live = data.jobs.filter((j) => !j.cancelled);
+  const shownJobs = state ? live.filter((j) => (j.state || "Not mentioned") === state) : live;
+  const shownAddresses = state ? data.addresses.filter((a) => (a.state || "Not mentioned") === state) : data.addresses;
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`rounded-full border px-3 py-1 text-xs font-bold ${STATUS_STYLE[data.summary.status] || STATUS_STYLE["No jobs yet"]}`}>{data.summary.status}</span>
+        <span className="text-xs text-slate-500">{data.summary.total} job{data.summary.total === 1 ? "" : "s"} &middot; {data.summary.done} done &middot; {data.summary.open} open &middot; {data.summary.addresses} address{data.summary.addresses === 1 ? "" : "es"}</span>
+      </div>
+
+      {data.states.length > 0 && (
+        <div>
+          <p className="mb-2 text-xs font-bold uppercase tracking-wide text-indigo-500">By state <span className="font-medium normal-case text-slate-400">(click a state to see only its work)</span></p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => setState("")} className={`rounded-xl border px-3 py-1.5 text-xs font-bold ${!state ? "border-indigo-400 bg-indigo-600 text-white" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}>All states</button>
+            {data.states.map((s) => (
+              <button key={s.state} type="button" onClick={() => setState(state === s.state ? "" : s.state)} className={`rounded-xl border px-3 py-1.5 text-left text-xs ${state === s.state ? "border-indigo-400 bg-indigo-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}>
+                <span className="block font-bold text-slate-800">{s.state}</span>
+                <span className="text-[11px] text-slate-500">{s.jobs} job{s.jobs === 1 ? "" : "s"} &middot; {s.done} done{s.open ? ` · ${s.open} open` : ""}{s.charges ? ` · ${money(s.charges)}` : ""}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div>
+        <p className="mb-2 text-xs font-bold uppercase tracking-wide text-indigo-500">Addresses worked at ({shownAddresses.length})</p>
+        {shownAddresses.length === 0 ? <p className="text-xs text-slate-400">No address found{state ? " in this state" : ""}.</p> : (
+          <ul className="space-y-1.5">
+            {shownAddresses.map((a, i) => (
+              <li key={i} className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2 text-xs">
+                <span className="min-w-0 text-slate-700"><MapPin size={12} className="mr-1 inline text-slate-400" />{a.address}</span>
+                <span className="shrink-0 text-right font-semibold text-slate-500">{a.jobs} job{a.jobs === 1 ? "" : "s"}{a.last ? <><br /><span className="font-normal text-slate-400">last {day(a.last)}</span></> : null}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div>
+        <p className="mb-2 text-xs font-bold uppercase tracking-wide text-indigo-500">Past work ({shownJobs.length})</p>
+        {shownJobs.length === 0 ? <p className="text-xs text-slate-400">No work{state ? " in this state" : " yet"}.</p> : (
+          <div className="overflow-x-auto rounded-lg border border-slate-200">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-[10px] font-bold uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-2">Order</th><th className="px-3 py-2">Customer</th><th className="px-3 py-2">State</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">Date</th><th className="px-3 py-2 text-right">Charges</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {shownJobs.map((j) => (
+                  <tr key={j.orderGuid} title={j.address}>
+                    <td className="whitespace-nowrap px-3 py-2 font-bold text-slate-800">{j.orderId || "-"}</td>
+                    <td className="px-3 py-2 text-slate-600">{j.customer || "-"}</td>
+                    <td className="whitespace-nowrap px-3 py-2 text-slate-600">{j.state || "-"}</td>
+                    <td className="px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${JOB_STYLE[j.status.toLowerCase()] || "bg-slate-100 text-slate-600"}`}>{j.status}</span></td>
+                    <td className="whitespace-nowrap px-3 py-2 text-slate-500">{day(j.installationDate || j.scheduledDate)}</td>
+                    <td className="whitespace-nowrap px-3 py-2 text-right font-semibold text-slate-700">{j.charges === null ? "-" : money(j.charges)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function DetailsModal({ row, onClose }) {
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4" onClick={onClose}>
@@ -145,7 +249,8 @@ function DetailsModal({ row, onClose }) {
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"><X size={18} /></button>
         </div>
         <div className="flex-1 space-y-3 overflow-y-auto px-6 py-5">
-          <p className="text-xs font-bold uppercase tracking-wide text-indigo-500">Department &amp; fees ({row.assignments.length})</p>
+          <WorkSection row={row} />
+          <p className="border-t border-slate-100 pt-4 text-xs font-bold uppercase tracking-wide text-indigo-500">Department &amp; fees ({row.assignments.length})</p>
           {row.assignments.map((a, k) => (
             <div key={k} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -430,7 +535,7 @@ export default function InstallerMaster({ currentUser }) {
     }
   };
 
-  const baseHeads = ["State", "City", "Name of technician", "Company", "Phone", "Pincode", "Address", "Department & Fees"];
+  const baseHeads = ["State", "City", "Name of technician", "Company", "Phone", "Pincode", "Address", "Department & Fees", "Status & Work"];
 
   return (
     <div className="flex flex-1 flex-col text-slate-900">
@@ -491,13 +596,13 @@ export default function InstallerMaster({ currentUser }) {
                 {filtered.map((r, i) => (
                   <tr key={r.guid} className="transition-colors hover:bg-slate-50/70">
                     <td className="px-4 py-3 text-xs font-bold text-slate-400">{i + 1}</td>
-                    <td className="whitespace-nowrap px-4 py-3 text-sm text-slate-700">{r.state || "-"}</td>
-                    <td className="whitespace-nowrap px-4 py-3 text-sm text-slate-700">{r.city ? <span className="inline-flex items-center gap-1"><MapPin size={12} className="text-slate-400" />{r.city}</span> : "-"}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-sm text-slate-700"><Multi stored={r.state} derived={r.work?.states} /></td>
+                    <td className="whitespace-nowrap px-4 py-3 text-sm text-slate-700"><Multi stored={r.city} derived={r.work?.cities} icon /></td>
                     <td className="whitespace-nowrap px-4 py-3 text-sm font-bold text-slate-900">{r.name}</td>
                     <td className="whitespace-nowrap px-4 py-3 text-sm text-slate-700">{r.companyName || "-"}</td>
                     <td className="whitespace-nowrap px-4 py-3 text-sm text-slate-700">{r.phone ? <a href={`tel:${r.phone}`} className="inline-flex items-center gap-1 hover:text-indigo-600"><Phone size={12} className="text-slate-400" />{r.phone}</a> : "-"}</td>
                     <td className="whitespace-nowrap px-4 py-3 text-sm text-slate-700">{r.pincode || "-"}</td>
-                    <td className="max-w-xs px-4 py-3 text-sm text-slate-600"><span className="line-clamp-2" title={r.address || ""}>{r.address || "-"}</span></td>
+                    <td className="max-w-xs px-4 py-3 text-sm text-slate-600"><Multi stored={r.address} derived={r.work?.addressList} clamp /></td>
                     <td className="px-4 py-3 text-sm">
                       {(r.assignments || []).length === 0 ? "-" : (
                         // one line: shown as it is; more than one: a count. Either way a click opens the full list in a popup.
@@ -515,6 +620,15 @@ export default function InstallerMaster({ currentUser }) {
                           )}
                         </button>
                       )}
+                    </td>
+                    <td className="px-4 py-3 text-sm">
+                      <button type="button" onClick={() => setDetails(r)} title="Click to see work, addresses and state-wise details" className="text-left">
+                        <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-bold hover:brightness-95 ${STATUS_STYLE[r.work?.status] || STATUS_STYLE["No jobs yet"]}`}>
+                          {r.work?.status || "No jobs yet"}
+                          {r.work?.total > 0 && <span className="font-medium opacity-80">&middot; {r.work.total} job{r.work.total === 1 ? "" : "s"}</span>}
+                          {r.work?.addresses > 1 && <span className="font-medium opacity-80">&middot; {r.work.addresses} addresses</span>}
+                        </span>
+                      </button>
                     </td>
                     {columns.map((c) => <td key={c.guid} className="whitespace-nowrap px-4 py-3 text-sm text-slate-700">{cellValue(c, r.customValues?.[c.guid])}</td>)}
                     <td className="px-4 py-3">

@@ -14,7 +14,9 @@ import { ensureShopifyTables } from "@/lib/shopifyMigration";
 //     delivery charge yet, that tariff is shown instead (marked "booking tariff"); contract-paper shipments that belong to no order are listed too.
 // GET ?startDate=yyyy-mm-dd&endDate=yyyy-mm-dd&courier=main|all|<name>   (default: the last 30 days, India Post + Delhivery)
 const money = (n) => Math.round(Number(n || 0) * 100) / 100;
-const kindOf = (name) => (/india\s*post|speed\s*post|indiapost/i.test(name) ? "India Post" : /delhivery/i.test(name) ? "Delhivery" : "Other");
+// Older orders saved the courier as just "delivery" (Delhivery typed short): it is Delhivery, so it is counted and named that way.
+const cleanName = (n) => (/^\s*(delivery|delhivery|dehlivery|delhiverry)\s*$/i.test(n) ? "Delhivery" : n);
+const kindOf = (name) => (/india\s*post|speed\s*post|indiapost/i.test(name) ? "India Post" : /delhivery/i.test(cleanName(name)) ? "Delhivery" : "Other");
 const iso = (d) => (d ? new Date(d).toISOString() : null);
 
 export const GET = withErrorHandling(async (request) => {
@@ -45,12 +47,12 @@ export const GET = withErrorHandling(async (request) => {
        FROM orders o
        JOIN order_logistics ol ON ol.orderGuid = o.guid AND ol.companyGuid = o.companyGuid
        LEFT JOIN india_post_shipments ips ON ips.barcode = ol.trackingId AND ips.companyGuid = o.companyGuid
-      WHERE o.companyGuid = ? AND o.isDeleted = 0 AND COALESCE(ol.courierPartner, '') <> ''
+      WHERE o.companyGuid = ? AND o.isDeleted = 0 AND (COALESCE(ol.courierPartner, '') <> '' OR COALESCE(ol.trackingId, '') <> '')
         AND COALESCE(ol.logisticsDispatchDate, o.dispatchDate) BETWEEN ? AND ?
       ORDER BY shipDate DESC LIMIT 5000`, [cg, from, to]);
 
   const rows = orders.map((r) => {
-    const courier = String(r.courierPartner || "").trim();
+    const courier = cleanName(String(r.courierPartner || "").trim()) || "Not set";
     const own = r.freightCharges != null && Number(r.freightCharges) > 0 ? money(r.freightCharges) : null;
     const tariff = r.ipTariff != null ? money(r.ipTariff) : null;
     return {
@@ -77,7 +79,7 @@ export const GET = withErrorHandling(async (request) => {
       let list = [];
       for (const col of [r.imsLines, r.items]) { try { const v = typeof col === "string" ? JSON.parse(col) : col; if (Array.isArray(v) && v.length) { list = v; break; } } catch { /* not JSON */ } }
       const lines = list.map((l) => ({ name: [l.itemName, l.variantName].filter(Boolean).join(" - ") || l.title || l.sku || "Item", qty: Number(l.quantity) || 1 }));
-      const courier = String(r.courierPartner || "").trim();
+      const courier = cleanName(String(r.courierPartner || "").trim());
       const own = r.freightCharges != null && Number(r.freightCharges) > 0 ? money(r.freightCharges) : null;
       const tariff = r.ipTariff != null ? money(r.ipTariff) : null;
       if (r.trackingId) seen.add(r.trackingId);

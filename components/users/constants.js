@@ -66,6 +66,7 @@ export const PERMISSIONS_LIST = [
   { id: "stat_category",      label: "Category Master",        icon: Database },
   { id: "stat_brand",         label: "Brand Master",           icon: Tags },
   { id: "stat_vendor",        label: "Vendor Master",          icon: Users },
+  { id: "vendorDirectory",    label: "Vendor Details (OEM & Groups)", icon: Users },
   { id: "stat_item",          label: "Item Master",            icon: Package },
   { id: "stat_combo",         label: "Combos Master",          icon: Layers },
   { id: "stat_mapping",       label: "Cate-Brand Mapping",     icon: FileText },

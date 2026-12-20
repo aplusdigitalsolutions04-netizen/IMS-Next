@@ -6,7 +6,7 @@ import { logUserActivity } from "@/lib/helpers";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { ensureCredentialsTables } from "@/lib/credentialsMigration";
 import { encryptSecret } from "@/lib/credentialsCrypto";
-import { requireManage, toPublicCredential, buildStoredCustomFields, canManageCredentials, canViewCredentialPasswords, restrictedCondition } from "@/lib/credentialsHelpers";
+import { requireManage, toPublicCredential, buildStoredCustomFields, canManageCredentials, canViewCredentialPasswords, restrictedCondition, isCredentialAdmin } from "@/lib/credentialsHelpers";
 
 // Anyone with the "Credentials" view permission sees the list (titles,
 // usernames, URLs...) — passwords are never in this response; they come only
@@ -37,8 +37,18 @@ export const GET = withErrorHandling(async (request) => {
     wantsAll ? restricted.params : [...restricted.params, user.companyId]
   );
 
+  // how many people each private credential is shared with (the Share button / badge), and which ones were shared WITH this user
+  const [shareCounts] = await mysqlPool.query("SELECT credentialGuid, COUNT(*) AS n FROM credential_shares GROUP BY credentialGuid");
+  const sharedCount = new Map(shareCounts.map((s) => [s.credentialGuid, Number(s.n)]));
+  const admin = isCredentialAdmin(user);
+
   return NextResponse.json({
-    data: rows.map(toPublicCredential),
+    data: rows.map((r) => ({
+      ...toPublicCredential(r),
+      sharedCount: sharedCount.get(r.guid) || 0,
+      sharedWithMe: !!r.isRestricted && !admin && r.createdBy !== user.id,
+    })),
+    isAdmin: admin,
     canManage: canManageCredentials(user),
     canViewPasswords: canViewCredentialPasswords(user),
     canViewAllCompanies,

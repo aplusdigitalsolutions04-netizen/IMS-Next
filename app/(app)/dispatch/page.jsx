@@ -17,6 +17,8 @@ export default function DispatchPage() {
   const { models, serials, dispatches, refreshData } = useAppData();
   const searchParams = useSearchParams();
   const initialDayFilter = searchParams.get("day") || "all";
+  const dayGiven = searchParams.has("day"); // a link that names its own time filter keeps it
+  const initialTab = ["active", "in_transit", "pod_pending", "delivered", "rto", "cancelled"].includes(searchParams.get("tab")) ? searchParams.get("tab") : "";
   const initialCustomStart = searchParams.get("start") || "";
   const initialCustomEnd = searchParams.get("end") || "";
   // from a notification: show just that order
@@ -74,6 +76,8 @@ export default function DispatchPage() {
       isAccountant={hasReportsAccess}
       canManagePackaging={canManagePackaging}
       initialDayFilter={initialDayFilter}
+      dayGiven={dayGiven}
+      initialTab={initialTab}
       initialCustomStart={initialCustomStart}
       initialCustomEnd={initialCustomEnd}
       initialSearch={initialSearch}

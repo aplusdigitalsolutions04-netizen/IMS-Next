@@ -3,7 +3,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, hasAllCompaniesAccess, ApiError } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import {
-  authorizeGroups, scopeCompanyGuids, loadCompanyNames, loadGroupOrThrow, loadUngroupedContracts, findOrdersForClient,
+  cleanContact, authorizeGroups, scopeCompanyGuids, loadCompanyNames, loadGroupOrThrow, loadUngroupedContracts, findOrdersForClient,
   fieldValue, parseJson, groupKey, ownRowsFilter,
   requireGroupFlag, paidRowCount, PAID_LOCK_MESSAGE } from "@/lib/contractGroupsHelpers";
 
@@ -77,7 +77,7 @@ export const GET = withErrorHandling(async (request, { params }) => {
   const [statuses] = await mysqlPool.query("SELECT guid, label, color, isActive FROM contract_group_commission_statuses ORDER BY displayOrder, createdAt");
 
   return NextResponse.json({
-    group: { guid: group.guid, settings: { lessPct: Number(group.lessPct ?? 20), commPctA: Number(group.commPctA ?? 20), commPctB: Number(group.commPctB ?? 10) }, name: group.name, clientGuid: group.clientGuid, matchFields: parseJson(group.matchFields, []), companyGuid: group.companyGuid, companyName: (await loadCompanyNames()).get(group.companyGuid) || "" },
+    group: { guid: group.guid, settings: { lessPct: Number(group.lessPct ?? 20), commPctA: Number(group.commPctA ?? 20), commPctB: Number(group.commPctB ?? 10) }, name: group.name, contactName: group.contactName || "", contactNumber: group.contactNumber || "", altContactNumber: group.altContactNumber || "", department: group.department || "", clientGuid: group.clientGuid, matchFields: parseJson(group.matchFields, []), companyGuid: group.companyGuid, companyName: (await loadCompanyNames()).get(group.companyGuid) || "" },
     rows: rows.map((r) => ({
       guid: r.guid, sourceType: r.sourceType, sourceGuid: r.sourceGuid, rowDate: r.rowDate ? new Date(r.rowDate).toISOString().slice(0, 10) : "",
       firm: r.firm || "", contractNumber: r.contractNumber || "", item: r.item || "",
@@ -99,7 +99,10 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   requireGroupFlag(user, "allow_group_edit", "edit this group");
   const { id } = await params;
   const group = await loadGroupOrThrow(id, user);
-  const { name, customValues, settings } = await parseJsonBody(request);
+  const body = await parseJsonBody(request);
+  const { name, customValues, settings } = body;
+  const contact = cleanContact(body);
+  for (const k of Object.keys(contact)) await mysqlPool.query(`UPDATE contract_groups SET ${k} = ? WHERE guid = ?`, [contact[k], group.guid]);
 
   if (name !== undefined && String(name).trim()) {
     await mysqlPool.query("UPDATE contract_groups SET name = ? WHERE guid = ?", [String(name).trim(), group.guid]);

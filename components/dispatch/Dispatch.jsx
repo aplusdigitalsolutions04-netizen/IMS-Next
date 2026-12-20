@@ -161,9 +161,11 @@ export default function Dispatch({
   initialCustomStart = "",
   initialCustomEnd = "",
   initialSearch = "",
+  dayGiven = false,
+  initialTab = "",
 }) {
   const toast = useToast();
-  const [activeTabView, setActiveTabView] = useState("active");
+  const [activeTabView, setActiveTabView] = useState(initialTab || "active");
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(25);
   // const [selectedBatch, setSelectedBatch] = useState(null);
@@ -192,7 +194,7 @@ export default function Dispatch({
   }, []);
   const [dayFilter, setDayFilter] = useState(initialDayFilter);
   // My Preferences > default time filter (a link that carries its own ?day= keeps that)
-  useEffect(() => { const d = getPrefs().dayFilter; if (d && initialDayFilter === "all") setDayFilter(d); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const d = getPrefs().dayFilter; if (d && initialDayFilter === "all" && !dayGiven) setDayFilter(d); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [customStart, setCustomStart] = useState(initialCustomStart);
   const [customEnd, setCustomEnd] = useState(initialCustomEnd);
   const dayRange = useMemo(() => getDayFilterRange(dayFilter, customStart, customEnd), [dayFilter, customStart, customEnd]);

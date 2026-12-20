@@ -92,8 +92,8 @@ export const POST = withErrorHandling(async (request) => {
       results.extended.push({ group: name, contracts: usable.length + manual.length });
       continue;
     }
-    if (usable.length + manual.length < 2) {
-      for (const c of usable) results.failed.push({ row: lines.find((l) => l.number.toLowerCase() === String(c.contractNumber).trim().toLowerCase())?.rowNum, item: c.contractNumber, reason: `Group "${name}" needs at least 2 contracts` });
+    if (usable.length + manual.length < 1) {
+      for (const c of usable) results.failed.push({ row: lines.find((l) => l.number.toLowerCase() === String(c.contractNumber).trim().toLowerCase())?.rowNum, item: c.contractNumber, reason: `Group "${name}" needs at least 1 contract` });
       continue;
     }
     const guid = randomUUID();

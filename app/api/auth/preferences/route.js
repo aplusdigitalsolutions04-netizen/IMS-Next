@@ -16,6 +16,15 @@ const RULES = {
   reduceMotion: (v) => (typeof v === "boolean" ? v : undefined),
   showClock: (v) => (typeof v === "boolean" ? v : undefined), // date and time chip in the top bar
   favourites: (v) => (Array.isArray(v) && v.length <= 12 && v.every((x) => typeof x === "string" && /^[A-Za-z0-9_-]{1,60}$/.test(x)) ? [...new Set(v)] : undefined), // pages starred in the sidebar
+  // My own arrangement of the sidebar's sub-menus: the order of the pages inside a group, and the pages I do not want listed.
+  menuOrder: (v) => {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+    const id = (x) => typeof x === "string" && /^[A-Za-z0-9_-]{1,60}$/.test(x);
+    const out = {};
+    for (const [g, list] of Object.entries(v).slice(0, 60)) { if (!id(g) || !Array.isArray(list) || list.length > 60 || !list.every(id)) return undefined; out[g] = [...new Set(list)]; }
+    return out;
+  },
+  menuHidden: (v) => (Array.isArray(v) && v.length <= 300 && v.every((x) => typeof x === "string" && /^[A-Za-z0-9_-]{1,60}$/.test(x)) ? [...new Set(v)] : undefined),
   orderTab: (v) => (["active", "hold", "completed", "cancelled"].includes(v) ? v : undefined), // tab Order Processing opens on
 };
 

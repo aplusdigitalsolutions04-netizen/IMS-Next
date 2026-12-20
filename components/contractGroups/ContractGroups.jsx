@@ -118,10 +118,110 @@ function AddColumnModal({ existing, onClose, onAdded }) {
   );
 }
 
+// After a group is made: ask (never automatically) whether to add it to Client Master. "No" leaves the group exactly as saved.
+async function offerClientMaster(guid, name) {
+  const ask = await Swal.fire({
+    title: "Add to Client Master?",
+    html: `Add <b>${String(name).replace(/[<>&]/g, "")}</b> as a client in Client Master (with the contact details you entered)? Orders that use this client will also show in this group.`,
+    icon: "question", showCancelButton: true, confirmButtonText: "Yes, add", cancelButtonText: "No, only the group",
+  });
+  if (!ask.isConfirmed) return false;
+  try {
+    const res = await contractGroupsService.addClient(guid);
+    await Swal.fire("Added", `Client added to Client Master.${res.ordersAdded ? ` ${res.ordersAdded} order row(s) of this client were added to the group.` : ""}`, "success");
+    return true;
+  } catch (err) {
+    Swal.fire("Error", errMsg(err, "Failed to add client."), "error");
+    return false;
+  }
+}
+
+const EMPTY_DETAILS = { name: "", contactName: "", contactNumber: "", altContactNumber: "", department: "" };
+const detailInp = "w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-indigo-200";
+
+// A group made by hand: its name and who to contact. Same look as the other pop-ups of this page.
+function NewEmptyGroupModal({ columns, canAddField, onAddField, onClose, onSave }) {
+  const [v, setV] = useState({ ...EMPTY_DETAILS, customValues: {} });
+  const [busy, setBusy] = useState(false);
+  const set = (k, val) => setV((p) => ({ ...p, [k]: val }));
+  const setCustom = (g, val) => setV((p) => ({ ...p, customValues: { ...p.customValues, [g]: val } }));
+  const submit = async (e) => {
+    e?.preventDefault();
+    if (!v.name.trim()) return Swal.fire("Name required", "Enter a group name.", "warning");
+    setBusy(true);
+    try { await onSave(v); } finally { setBusy(false); }
+  };
+  return (
+    <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => !busy && onClose()}>
+      <form onSubmit={submit} onClick={(e) => e.stopPropagation()} className="bg-white rounded-3xl shadow-xl w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
+        <div className="p-5 border-b border-slate-100 flex items-start justify-between bg-slate-50/50">
+          <div>
+            <h2 className="text-lg font-bold text-slate-800">New empty group</h2>
+            <p className="text-xs text-slate-500 mt-1">No contracts are picked yet. Open the group and search a contract by its number to add it (any firm), or use Import (Excel).</p>
+          </div>
+          <button type="button" onClick={onClose} className="p-2 text-slate-400 hover:bg-slate-100 rounded-full"><X size={18} /></button>
+        </div>
+        <div className="p-5 overflow-y-auto space-y-4">
+          <label className="block text-xs font-bold text-slate-500">Group name <span className="text-rose-500">*</span>
+            <input autoFocus value={v.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Buyer name - tender" className={`${detailInp} mt-1`} />
+          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-xs font-bold text-slate-500">Contact person name
+              <input value={v.contactName} onChange={(e) => set("contactName", e.target.value)} className={`${detailInp} mt-1`} />
+            </label>
+            <label className="block text-xs font-bold text-slate-500">Department
+              <input value={v.department} onChange={(e) => set("department", e.target.value)} className={`${detailInp} mt-1`} />
+            </label>
+            <label className="block text-xs font-bold text-slate-500">Contact number
+              <input value={v.contactNumber} onChange={(e) => set("contactNumber", e.target.value)} inputMode="tel" className={`${detailInp} mt-1`} />
+            </label>
+            <label className="block text-xs font-bold text-slate-500">Alternate number
+              <input value={v.altContactNumber} onChange={(e) => set("altContactNumber", e.target.value)} inputMode="tel" className={`${detailInp} mt-1`} />
+            </label>
+          </div>
+          {(columns.length > 0 || canAddField) && (
+            <div className="border-t border-slate-100 pt-4">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[11px] font-black uppercase tracking-wide text-slate-400">Extra fields</span>
+                {canAddField && <button type="button" onClick={onAddField} className="flex items-center gap-1 rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100"><Plus size={12} /> Add new field</button>}
+              </div>
+              {columns.length === 0 ? <p className="text-xs text-slate-400">No extra field yet. Use &ldquo;Add new field&rdquo; to make one (it also appears in the groups table).</p> : (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {columns.map((c) => (
+                    <label key={c.guid} className="block text-xs font-bold text-slate-500">{c.label}
+                      {c.type === "dropdown" ? (
+                        <select value={v.customValues[c.guid] ?? ""} onChange={(e) => setCustom(c.guid, e.target.value)} className={`${detailInp} mt-1`}>
+                          <option value="">—</option>
+                          {(c.options || []).map((o) => <option key={o} value={o}>{o}</option>)}
+                        </select>
+                      ) : (
+                        <input type={c.type === "number" ? "number" : c.type === "date" ? "date" : "text"} value={v.customValues[c.guid] ?? ""} onChange={(e) => setCustom(c.guid, e.target.value)} className={`${detailInp} mt-1`} />
+                      )}
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="px-5 py-4 border-t border-slate-100 flex justify-end gap-3">
+          <button type="button" onClick={onClose} disabled={busy} className="px-5 py-2.5 rounded-xl font-bold text-sm text-slate-600 hover:bg-slate-100">Cancel</button>
+          <button type="submit" disabled={busy} className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-6 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2">
+            {busy ? <Loader2 className="animate-spin" size={16} /> : <Plus size={16} />} Create
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function CreateGroupModal({ onClose, onCreated }) {
+  const [step, setStep] = useState(1); // 1 = pick the combinations, 2 = contact details of each group
+  const [details, setDetails] = useState({}); // { [clusterIndex]: { name, contactName, contactNumber, altContactNumber, department } }
   const [fields, setFields] = useState(["buyerGstin", "department", "organisation"]);
   const [clusters, setClusters] = useState(null);
   const [selected, setSelected] = useState(new Set());
+  const [includeSingle, setIncludeSingle] = useState(false); // also list contracts that have no other contract matching them: each can become a group of one
   const [finding, setFinding] = useState(false);
   const [creating, setCreating] = useState(false);
   // Contracts the person leaves out of a combination (with the reason), per combination: { [clusterIndex]: [{ guid, contractNumber, reason }] }.
@@ -158,7 +258,7 @@ function CreateGroupModal({ onClose, onCreated }) {
   const find = async () => {
     setFinding(true);
     try {
-      const result = await contractGroupsService.suggest(fields);
+      const result = await contractGroupsService.suggest(fields, includeSingle);
       setClusters(result);
       setSelected(new Set());
       setExcluded({}); setReincluded({}); setOpenCl({});
@@ -176,21 +276,35 @@ function CreateGroupModal({ onClose, onCreated }) {
       return next;
     });
 
+  // Next: every picked combination gets its own contact form, filled with what the contracts already say
+  const goNext = () => {
+    const d = {};
+    for (const i of selected) { const cl = clusters[i]; d[i] = { ...EMPTY_DETAILS, name: details[i]?.name ?? "", department: details[i]?.department ?? (cl.sample?.department || ""), ...(details[i] || {}) }; }
+    setDetails(d);
+    setStep(2);
+  };
+  const setDetail = (i, k, v) => setDetails((p) => ({ ...p, [i]: { ...p[i], [k]: v } }));
+
   const createSelected = async () => {
     setCreating(true);
     let made = 0;
+    const createdGroups = [];
     try {
       for (const i of selected) {
         const cl = clusters[i];
         const kept = keptOf(cl, i);
-        if (kept.length < 2) throw Object.assign(new Error("short"), { response: { data: { message: `"${cl.label}" has fewer than 2 contracts left after leaving some out.` } } });
-        await contractGroupsService.create({
+        if (kept.length < 1) throw Object.assign(new Error("short"), { response: { data: { message: `"${cl.label}" has no contract left after leaving some out.` } } });
+        const dt = details[i] || {};
+        const res = await contractGroupsService.create({
+          name: dt.name, contactName: dt.contactName, contactNumber: dt.contactNumber, altContactNumber: dt.altContactNumber, department: dt.department,
           matchFields: fields, matchValues: cl.matchValues, contractGuids: kept.map((c) => c.guid),
           excluded: (excluded[i] || []).map((x) => ({ guid: x.guid, reason: x.reason })), reincluded: (reincluded[i] || []).map((x) => ({ guid: x.guid, reason: x.reason })),
         });
         made += 1;
+        createdGroups.push({ guid: res.guid, name: dt.name || cl.label });
       }
-      await Swal.fire("Created", `${made} group${made > 1 ? "s" : ""} created. Give them a name from the list (pencil icon).`, "success");
+      await Swal.fire("Created", `${made} group${made > 1 ? "s" : ""} created.`, "success");
+      for (const g of createdGroups) await offerClientMaster(g.guid, g.name);
       onCreated();
     } catch (err) {
       Swal.fire("Error", errMsg(err, "Failed to create group."), "error");
@@ -212,6 +326,34 @@ function CreateGroupModal({ onClose, onCreated }) {
         </div>
 
         <div className="p-6 overflow-y-auto flex-1 space-y-5">
+          {step === 2 && (
+            <div className="space-y-4">
+              <p className="text-sm text-slate-500">Who should be contacted for each group? You can leave any of these empty.</p>
+              {[...selected].map((i) => (
+                <div key={i} className="rounded-2xl border border-slate-200 p-4">
+                  <div className="mb-3 text-sm font-black text-slate-800">{clusters[i].label} <span className="text-xs font-bold text-indigo-600">({keptOf(clusters[i], i).length} contracts)</span></div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-xs font-bold text-slate-500 sm:col-span-2">Group name (optional, the buyer name is used if empty)
+                      <input value={details[i]?.name || ""} onChange={(e) => setDetail(i, "name", e.target.value)} className={`${detailInp} mt-1`} />
+                    </label>
+                    <label className="block text-xs font-bold text-slate-500">Contact person name
+                      <input value={details[i]?.contactName || ""} onChange={(e) => setDetail(i, "contactName", e.target.value)} className={`${detailInp} mt-1`} />
+                    </label>
+                    <label className="block text-xs font-bold text-slate-500">Department
+                      <input value={details[i]?.department || ""} onChange={(e) => setDetail(i, "department", e.target.value)} className={`${detailInp} mt-1`} />
+                    </label>
+                    <label className="block text-xs font-bold text-slate-500">Contact number
+                      <input value={details[i]?.contactNumber || ""} onChange={(e) => setDetail(i, "contactNumber", e.target.value)} inputMode="tel" className={`${detailInp} mt-1`} />
+                    </label>
+                    <label className="block text-xs font-bold text-slate-500">Alternate number
+                      <input value={details[i]?.altContactNumber || ""} onChange={(e) => setDetail(i, "altContactNumber", e.target.value)} inputMode="tel" className={`${detailInp} mt-1`} />
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className={step === 1 ? "space-y-5" : "hidden"}>
           <div>
             <div className="text-xs font-bold text-slate-500 uppercase tracking-wide mb-2">Match on (combination)</div>
             <div className="flex flex-wrap gap-2">
@@ -221,6 +363,10 @@ function CreateGroupModal({ onClose, onCreated }) {
                 </label>
               ))}
             </div>
+            <label className="mt-3 flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer">
+              <input type="checkbox" className="w-4 h-4" checked={includeSingle} onChange={(e) => { setIncludeSingle(e.target.checked); setClusters(null); setSelected(new Set()); setExcluded({}); setReincluded({}); setOpenCl({}); }} />
+              Also show single contracts (no other contract matches) so a group can be made from one contract
+            </label>
             <button onClick={find} disabled={finding || fields.length === 0} className="mt-4 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-5 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2">
               {finding ? <Loader2 className="animate-spin" size={16} /> : <Sparkles size={16} />} Find combinations
             </button>
@@ -228,7 +374,7 @@ function CreateGroupModal({ onClose, onCreated }) {
 
           {clusters && (
             clusters.length === 0 ? (
-              <div className="text-center text-sm text-slate-400 py-8 border border-dashed border-slate-200 rounded-2xl">No combination with 2 or more ungrouped contracts found.</div>
+              <div className="text-center text-sm text-slate-400 py-8 border border-dashed border-slate-200 rounded-2xl">{includeSingle ? "No ungrouped contract found." : "No combination with 2 or more ungrouped contracts found. Tick \u201cAlso show single contracts\u201d to make a group from one contract."}</div>
             ) : (
               <div className="space-y-2">
                 <div className="text-xs font-bold text-slate-500 uppercase tracking-wide">{clusters.length} combination{clusters.length > 1 ? "s" : ""} found</div>
@@ -271,20 +417,28 @@ function CreateGroupModal({ onClose, onCreated }) {
                         </ul>
                       </div>
                     )}
-                    {keptOf(cl, i).length < 2 && <p className="mt-1.5 text-[11px] font-bold text-rose-600">Fewer than 2 contracts left: this combination cannot become a group.</p>}
+                    {keptOf(cl, i).length < 1 && <p className="mt-1.5 text-[11px] font-bold text-rose-600">No contract left: this combination cannot become a group.</p>}
                   </div>
                   </div>
                 ))}
               </div>
             )
           )}
+          </div>
         </div>
 
         <div className="px-6 py-4 border-t border-slate-100 flex justify-end gap-3">
           <button onClick={onClose} className="px-5 py-2.5 rounded-xl font-bold text-sm text-slate-600 hover:bg-slate-100">Cancel</button>
-          <button onClick={createSelected} disabled={creating || selected.size === 0} className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-6 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2">
-            {creating ? <Loader2 className="animate-spin" size={16} /> : <Plus size={16} />} Create {selected.size || ""} group{selected.size > 1 ? "s" : ""}
-          </button>
+          {step === 2 && <button onClick={() => setStep(1)} disabled={creating} className="px-5 py-2.5 rounded-xl font-bold text-sm text-slate-600 border border-slate-200 hover:bg-slate-50">Back</button>}
+          {step === 1 ? (
+            <button onClick={goNext} disabled={selected.size === 0 || [...selected].some((i) => keptOf(clusters[i], i).length < 1)} className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-6 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2">
+              Next{selected.size > 1 ? ` (${selected.size} groups)` : ""}
+            </button>
+          ) : (
+            <button onClick={createSelected} disabled={creating || selected.size === 0} className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-6 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2">
+              {creating ? <Loader2 className="animate-spin" size={16} /> : <Plus size={16} />} Create {selected.size || ""} group{selected.size > 1 ? "s" : ""}
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -307,16 +461,22 @@ export default function ContractGroups() {
   const [showAddColumn, setShowAddColumn] = useState(false);
   const [showMerge, setShowMerge] = useState(false);
   const [editingGuid, setEditingGuid] = useState(null);
-  const [draft, setDraft] = useState({ name: "", customValues: {} });
+  const [draft, setDraft] = useState({ name: "", customValues: {}, contactName: "", contactNumber: "", altContactNumber: "", department: "" });
   const [saving, setSaving] = useState(false);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
 
   // a group made by hand: only a name; its lines are typed in or imported from Excel on the group's page
-  const createEmpty = async () => {
-    const r = await Swal.fire({ title: "New empty group", input: "text", inputLabel: "Group name", inputPlaceholder: "e.g. Buyer name - tender", html: "<div style='font-size:12px;color:#64748b'>No contracts are picked. Open the group and use <b>Import</b> (Excel) or add lines there. The contracts do not have to be on the portal.</div>", showCancelButton: true, confirmButtonText: "Create", inputValidator: (v) => (!String(v || "").trim() ? "Enter a name" : undefined) });
-    if (!r.isConfirmed) return;
-    try { const res = await contractGroupsService.create({ empty: true, name: r.value }); await load(); router.push(`/contracts/groups/${res.guid}`); } catch (err) { Swal.fire("Error", errMsg(err, "Failed to create the group."), "error"); }
+  const [showEmpty, setShowEmpty] = useState(false);
+  const createEmpty = () => setShowEmpty(true);
+  const saveEmpty = async (v) => {
+    try {
+      const res = await contractGroupsService.create({ empty: true, name: v.name, contactName: v.contactName, department: v.department, contactNumber: v.contactNumber, altContactNumber: v.altContactNumber, customValues: v.customValues });
+      setShowEmpty(false);
+      await load();
+      await offerClientMaster(res.guid, v.name);
+      router.push(`/contracts/groups/${res.guid}`);
+    } catch (err) { Swal.fire("Error", errMsg(err, "Failed to create the group."), "error"); }
   };
 
   const load = useCallback(async () => {
@@ -337,7 +497,7 @@ export default function ContractGroups() {
 
   const startEdit = (g) => {
     setEditingGuid(g.guid);
-    setDraft({ name: g.name, customValues: { ...g.customValues } });
+    setDraft({ name: g.name, customValues: { ...g.customValues }, contactName: g.contactName || "", contactNumber: g.contactNumber || "", altContactNumber: g.altContactNumber || "", department: g.department || "" });
   };
 
   const saveEdit = async (g) => {
@@ -345,28 +505,13 @@ export default function ContractGroups() {
     if (!name) return Swal.fire("Name required", "Please give the group a name.", "warning");
     setSaving(true);
     try {
-      await contractGroupsService.update(g.guid, { name, customValues: draft.customValues });
+      await contractGroupsService.update(g.guid, { name, customValues: draft.customValues, contactName: draft.contactName, contactNumber: draft.contactNumber, altContactNumber: draft.altContactNumber, department: draft.department });
       setEditingGuid(null);
       await load();
 
       // A new/changed name on a group that isn't a Client Master client yet —
       // ask first; the client is only ever created on an explicit "Yes".
-      if (!g.clientGuid) {
-        const ask = await Swal.fire({
-          title: "Add to Client Master?",
-          html: `Add <b>${name}</b> as a client in Client Master? Orders that use this client will also show in this group.`,
-          icon: "question", showCancelButton: true, confirmButtonText: "Yes, add", cancelButtonText: "No",
-        });
-        if (ask.isConfirmed) {
-          try {
-            const res = await contractGroupsService.addClient(g.guid);
-            await Swal.fire("Added", `Client added to Client Master.${res.ordersAdded ? ` ${res.ordersAdded} order row(s) of this client were added to the group.` : ""}`, "success");
-            await load();
-          } catch (err) {
-            Swal.fire("Error", errMsg(err, "Failed to add client."), "error");
-          }
-        }
-      }
+      if (!g.clientGuid) { await offerClientMaster(g.guid, name); await load(); }
     } catch (err) {
       Swal.fire("Error", errMsg(err, "Failed to save."), "error");
     } finally {
@@ -464,6 +609,10 @@ export default function ContractGroups() {
               <th className="p-3 w-20">Edit</th>
               <th className="p-3">Group name</th>
               {canViewOthers && <th className="p-3">Company</th>}
+              <th className="p-3">Contact person</th>
+              <th className="p-3">Contact no.</th>
+              <th className="p-3">Alt. no.</th>
+              <th className="p-3">Department</th>
               <th className="p-3 text-center">No. of contracts</th>
               <th className="p-3 text-center">Total order value</th>
               <th className="p-3 text-center">Pending dispatch</th>
@@ -479,9 +628,9 @@ export default function ContractGroups() {
           </thead>
           <tbody className="divide-y divide-slate-100">
             {loading ? (
-              <tr><td colSpan={7 + columns.length + (canViewOthers ? 1 : 0)} className="p-12 text-center"><Loader2 className="animate-spin text-indigo-600 inline" size={22} /></td></tr>
+              <tr><td colSpan={11 + columns.length + (canViewOthers ? 1 : 0)} className="p-12 text-center"><Loader2 className="animate-spin text-indigo-600 inline" size={22} /></td></tr>
             ) : groups.length === 0 ? (
-              <tr><td colSpan={7 + columns.length + (canViewOthers ? 1 : 0)} className="p-12 text-center text-slate-400 text-sm">No groups yet. Click “Create group” to find contracts of the same buyer.</td></tr>
+              <tr><td colSpan={11 + columns.length + (canViewOthers ? 1 : 0)} className="p-12 text-center text-slate-400 text-sm">No groups yet. Click “Create group” to find contracts of the same buyer.</td></tr>
             ) : pagedGroups.map((g, gi) => {
               const editing = editingGuid === g.guid;
               return (
@@ -512,6 +661,11 @@ export default function ContractGroups() {
                     )}
                   </td>
                   {canViewOthers && <td className="p-3 text-xs font-semibold text-slate-500 whitespace-nowrap">{g.companyName}</td>}
+                  {[["contactName", "Name"], ["contactNumber", "Number"], ["altContactNumber", "Alt. number"], ["department", "Department"]].map(([k, ph]) => (
+                    <td key={k} className="p-3 text-xs" onClick={editing ? (e) => e.stopPropagation() : undefined}>
+                      {editing ? <input value={draft[k] || ""} onChange={(e) => setDraft((d) => ({ ...d, [k]: e.target.value }))} placeholder={ph} className="w-full min-w-[120px] bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-indigo-200" /> : (g[k] || <span className="text-slate-300">—</span>)}
+                    </td>
+                  ))}
                   <td className="p-3 text-center font-bold">{g.contractCount}</td>
                   <td className="p-3 text-center font-bold text-emerald-700">{fmtINR(g.totalOrderValue)}</td>
                   <td className="p-3 text-center font-bold text-amber-700">{g.pendingDispatch}</td>
@@ -534,6 +688,7 @@ export default function ContractGroups() {
       </div>
 
       {showMerge && <MergeGroupsModal onClose={() => setShowMerge(false)} onMerged={load} />}
+      {showEmpty && <NewEmptyGroupModal columns={columns} canAddField={canGroup("allow_group_edit")} onAddField={addColumn} onClose={() => setShowEmpty(false)} onSave={saveEmpty} />}
       {showAddColumn && <AddColumnModal existing={columns} onClose={() => setShowAddColumn(false)} onAdded={() => { setShowAddColumn(false); load(); }} />}
       {showCreate && <CreateGroupModal onClose={() => setShowCreate(false)} onCreated={() => { setShowCreate(false); load(); }} />}
     </div>

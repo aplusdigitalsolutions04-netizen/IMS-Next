@@ -1,5 +1,6 @@
 import { MAIN_MENU, SETTINGS_MENU } from "@/components/common/Sidebar";
 import { PERMISSIONS_LIST, EDIT_PERMISSIONS } from "./constants";
+import { mergeCustomPages, registerCustomPermissions } from "@/lib/client/customMenu";
 
 // The permission pickers (Manage Roles > a role's permissions, and a user's custom access) are laid out exactly like the sidebar:
 // the same sections (Sales & orders, Stock, Workspace, Set-up, Settings), the same sub-menus inside them and the same order.
@@ -24,9 +25,18 @@ const EDIT_BELONGS_TO = {
 };
 // permissions that sit next to another one in the picker (they have no menu entry of their own)
 const ATTACHED = { stockCheck: ["stockCheckPrice", "stockCheckPriceTax"], shopifyOrders: ["shopifyCreateOrder"] };
+// a custom page's "add & edit" and "delete" permissions sit right after its "see" permission
+const cpAttached = (id) => (/^cp_[0-9a-f-]{36}$/.test(id) ? [`cp_add_${id.slice(3)}`, `cp_del_${id.slice(3)}`] : []);
 const belongsTo = (key) => EDIT_BELONGS_TO[key] || String(key).replace(/^allow_delete_/, "");
 
 let cache = null;
+let customPages = [];
+// The permission pickers call this with the Admin-made pages, so each page's permissions show inside its sub-menu.
+export function setCustomPagesForLayout(pages) {
+  customPages = Array.isArray(pages) ? pages : [];
+  registerCustomPermissions(customPages);
+  cache = null;
+}
 function build() {
   if (cache) return cache;
   const byId = new Map(PERMISSIONS_LIST.map((p) => [p.id, p]));
@@ -43,7 +53,7 @@ function build() {
       if (e.section) section = e.section;
       if (!sectionOrder.includes(section)) sectionOrder.push(section);
       if (e.children) {
-        const ids = e.children.map((c) => take(c.permission)).filter(Boolean).flatMap((id) => [id, ...(ATTACHED[id] || []).map(take).filter(Boolean)]);
+        const ids = e.children.map((c) => take(c.permission)).filter(Boolean).flatMap((id) => [id, ...(ATTACHED[id] || cpAttached(id)).map(take).filter(Boolean)]);
         if (ids.length) subs.push({ section, name: e.label, icon: e.icon, ids });
       } else {
         const id = take(e.permission);
@@ -55,7 +65,7 @@ function build() {
       subs.filter((g) => g.section === s).forEach((g) => groups.push(g));
     }
   };
-  walk(MAIN_MENU, "Dashboard");
+  walk(mergeCustomPages(MAIN_MENU, customPages, { permissionsMode: true }), "Dashboard");
   walk(SETTINGS_MENU, "Settings");
 
   // what has no menu of its own

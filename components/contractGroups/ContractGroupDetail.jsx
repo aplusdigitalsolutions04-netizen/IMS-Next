@@ -5,6 +5,7 @@ import Swal from "sweetalert2";
 import { ArrowLeft, Loader2, Trash2, RefreshCw, Plus, Settings2, X, RotateCcw, Palette, BadgeCheck, Undo2 } from "lucide-react";
 import api from "@/lib/client/apiClient";
 import { contractGroupsService } from "@/lib/services/contractGroupsService";
+import AddContractBox from "./AddContractBox";
 import Pagination from "./Pagination";
 import ExcelTools from "./ExcelTools";
 
@@ -434,6 +435,8 @@ export default function ContractGroupDetail() {
           {payments.length > 0 && <div className="bg-sky-50 rounded-xl px-5 py-3 text-center"><div className="text-[10px] font-bold text-sky-600 uppercase">Paid</div><div className="text-lg font-black text-sky-700">₹{fmt(payments.reduce((a, p) => a + p.amount, 0))}</div></div>}
         </div>
       </div>
+
+      {canGroup("allow_group_create") && <AddContractBox groupId={id} onAdded={load} />}
 
       {suggestionCount > 0 && (
         <div className="bg-amber-50/60 border border-amber-200 rounded-2xl p-5 space-y-3">

@@ -5,7 +5,8 @@ import { ArrowLeft, KeyRound, Loader2, Save, Check, CheckSquare, Square, Search,
 import Swal from "sweetalert2";
 import { printerService } from "@/lib/services/api";
 import { PERMISSIONS_LIST, EDIT_PERMISSIONS, GROUP_COLORS } from "@/components/users/constants";
-import { getViewLayout, getEditLayout, getDependencies } from "@/components/users/permissionLayout";
+import { getViewLayout, getEditLayout, getDependencies, setCustomPagesForLayout } from "@/components/users/permissionLayout";
+import api from "@/lib/client/apiClient";
 
 // Both pickers follow the sidebar: the same sections and sub-menus, in the same order (see permissionLayout.js).
 function SectionHeading({ name, count }) {
@@ -119,7 +120,14 @@ export default function RolePermissions() {
     }
   };
 
-  const deps = useMemo(() => getDependencies(), []);
+  // Admin-made pages: their permissions are listed inside the sub-menu each page sits in
+  const [cpVersion, setCpVersion] = useState(0);
+  useEffect(() => {
+    let live = true;
+    api.get("/custom-pages?forPermissions=1").then((r) => { if (live) { setCustomPagesForLayout(r.data.pages || []); setCpVersion((v) => v + 1); } }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+  const deps = useMemo(() => getDependencies(), [cpVersion]);
   const labelOf = (pid) => PERMISSIONS_LIST.find((p) => p.id === pid)?.label || pid;
   const missingFor = (needs, selected) => needs.filter((n) => !selected.includes(n));
   // everything a selected permission needs that is not selected yet
@@ -136,7 +144,7 @@ export default function RolePermissions() {
     () => getViewLayout()
       .map((g) => ({ ...g, visible: q ? g.items.filter((p) => p.label.toLowerCase().includes(q) || g.name.toLowerCase().includes(q) || g.section.toLowerCase().includes(q)) : g.items }))
       .filter((g) => g.visible.length > 0),
-    [q]
+    [q, cpVersion]
   );
   const editGroups = useMemo(
     () => getEditLayout()

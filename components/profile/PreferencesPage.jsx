@@ -2,13 +2,15 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useTheme } from "next-themes";
-import { Sun, Moon, Monitor, Home, Table2, CalendarClock, RotateCcw, ChevronLeft, Loader2, Check } from "lucide-react";
+import { Sun, Moon, Monitor, Home, Table2, CalendarClock, RotateCcw, ChevronLeft, Loader2, Check, ArrowUp, ArrowDown, Eye, EyeOff, LayoutList } from "lucide-react";
 import { MAIN_MENU, SETTINGS_MENU } from "@/components/common/Sidebar";
 import { getStoredUser } from "@/lib/client/auth";
 import { hasPermission } from "@/lib/client/rbac";
 import { useDayFilterOptions } from "@/lib/client/dayFilter";
 import { getPrefs, loadPrefs, savePrefs, resetPrefs } from "@/lib/client/preferences";
 import { useToast } from "@/lib/client/ToastContext";
+import api from "@/lib/client/apiClient";
+import { mergeCustomPages } from "@/lib/client/customMenu";
 
 const PAGE_SIZES = [10, 25, 50, 100];
 
@@ -102,6 +104,46 @@ export default function PreferencesPage() {
     return groups;
   }, [user]);
 
+  // "Arrange my menu": the sub-menus with the pages this person may open (the same rule as the sidebar), in their saved order
+  const [customPages, setCustomPages] = useState([]);
+  useEffect(() => { api.get("/custom-pages").then((r) => setCustomPages(r.data.pages || [])).catch(() => {}); }, []);
+  const menuGroups = useMemo(() => {
+    if (!user) return [];
+    const isAdmin = user.role === "Admin";
+    const allowed = (e) => (e.adminOnly ? isAdmin : e.permission ? isAdmin || hasPermission(user, e.permission) : true);
+    const out = [];
+    for (const [menu, prefix] of [[mergeCustomPages(MAIN_MENU, customPages), ""], [SETTINGS_MENU, "Settings › "]]) {
+      for (const e of [...menu].sort((x, y) => x.order - y.order)) {
+        if (!e.children) continue;
+        const kids = e.children.filter(allowed);
+        if (!kids.length) continue;
+        const rank = new Map(((prefs.menuOrder || {})[e.id] || []).map((id, i) => [id, i]));
+        kids.sort((a, b) => (rank.has(a.id) ? rank.get(a.id) : 1000 + e.children.indexOf(a)) - (rank.has(b.id) ? rank.get(b.id) : 1000 + e.children.indexOf(b)));
+        out.push({ id: e.id, label: `${prefix}${e.label}`, kids });
+      }
+    }
+    return out;
+  }, [user, customPages, prefs.menuOrder]);
+  const hiddenSet = new Set(prefs.menuHidden || []);
+  const moveKid = (g, idx, d) => {
+    const ids = g.kids.map((k) => k.id);
+    const j = idx + d;
+    if (j < 0 || j >= ids.length) return;
+    [ids[idx], ids[j]] = [ids[j], ids[idx]];
+    save("menuOrder", { menuOrder: { ...(prefs.menuOrder || {}), [g.id]: ids } });
+  };
+  const toggleKid = (id) => {
+    const next = hiddenSet.has(id) ? [...hiddenSet].filter((x) => x !== id) : [...hiddenSet, id];
+    save("menuHidden", { menuHidden: next.length ? next : null });
+  };
+  const resetGroup = (g) => {
+    const order = { ...(prefs.menuOrder || {}) };
+    delete order[g.id];
+    const ids = new Set(g.kids.map((k) => k.id));
+    const next = [...hiddenSet].filter((x) => !ids.has(x));
+    save("menuOrder", { menuOrder: Object.keys(order).length ? order : null, menuHidden: next.length ? next : null });
+  };
+
   const save = async (key, partial, okMsg) => {
     setBusy(key);
     try { setPrefs(await savePrefs(partial)); if (okMsg) toast.success(okMsg); }
@@ -183,6 +225,30 @@ export default function PreferencesPage() {
             {PAGE_SIZES.map((n) => <option key={n} value={n}>{n}</option>)}
           </select>
         </Row>
+      </Card>
+
+      <Card icon={LayoutList} tone="bg-violet-50 text-violet-600" title="Arrange my menu" hint="Put the pages of each sub-menu in the order you like, or hide the ones you do not use. Only for you; you still see only the pages you have permission for. A hidden page can still be opened with Ctrl+K.">
+        <div className="space-y-4 p-5">
+          {menuGroups.map((g) => (
+            <div key={g.id} className="rounded-xl border border-slate-200">
+              <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-3 py-2">
+                <span className="text-xs font-black uppercase tracking-wide text-slate-500">{g.label}</span>
+                <button type="button" onClick={() => resetGroup(g)} className="text-[11px] font-bold text-indigo-600 hover:underline">Back to default order</button>
+              </div>
+              <ul className="divide-y divide-slate-100">
+                {g.kids.map((k, i) => (
+                  <li key={k.id} className={`flex items-center gap-2 px-3 py-2 text-sm ${hiddenSet.has(k.id) ? "text-slate-400" : "text-slate-700"}`}>
+                    <span className={`min-w-0 flex-1 truncate font-semibold ${hiddenSet.has(k.id) ? "line-through" : ""}`}>{k.label}</span>
+                    <button type="button" disabled={i === 0 || !!busy} onClick={() => moveKid(g, i, -1)} title="Move up" className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30"><ArrowUp size={14} /></button>
+                    <button type="button" disabled={i === g.kids.length - 1 || !!busy} onClick={() => moveKid(g, i, 1)} title="Move down" className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30"><ArrowDown size={14} /></button>
+                    <button type="button" disabled={!!busy} onClick={() => toggleKid(k.id)} title={hiddenSet.has(k.id) ? "Show in my menu" : "Hide from my menu"} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30">{hiddenSet.has(k.id) ? <EyeOff size={14} /> : <Eye size={14} />}</button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+          {menuGroups.length === 0 && <p className="text-sm text-slate-400">No sub-menu to arrange.</p>}
+        </div>
       </Card>
 
       <div className="flex items-center justify-between gap-3">

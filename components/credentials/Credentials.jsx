@@ -3,8 +3,9 @@ import React, { useEffect, useState, useCallback, useRef, useMemo } from "react"
 import Swal from "sweetalert2";
 import {
   KeyRound, Plus, Loader2, Eye, EyeOff, Copy, Pencil, Trash2, History, X, ExternalLink,
-  Search, Wand2, Lock, RotateCcw, Users,
+  Search, Wand2, Lock, RotateCcw, Users, Share2,
 } from "lucide-react";
+import CredentialShareModal from "./CredentialShareModal";
 import { credentialsService } from "@/lib/services/credentialsService";
 
 const REVEAL_MS = 15000;
@@ -40,6 +41,8 @@ export default function Credentials() {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [canManage, setCanManage] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [shareFor, setShareFor] = useState(null); // admin: the private credential being shared
   const [canViewPasswords, setCanViewPasswords] = useState(false);
   const [canViewAllCompanies, setCanViewAllCompanies] = useState(false);
   const [viewAll, setViewAll] = useState(false); // Admin: every company's credentials, grouped by company
@@ -69,6 +72,7 @@ export default function Credentials() {
       const res = await credentialsService.list(viewAll ? "all" : "company");
       setItems(res.data || []);
       setCanManage(!!res.canManage);
+      setIsAdmin(!!res.isAdmin);
       setCanViewPasswords(!!res.canViewPasswords);
       setCanViewAllCompanies(!!res.canViewAllCompanies);
     } catch (e) {
@@ -385,7 +389,7 @@ export default function Credentials() {
                     <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}><PasswordCell c={c} /></td>
                     <td className="py-3 px-4">
                       {c.category && <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-indigo-50 text-indigo-700 border-indigo-200">{c.category}</span>}
-                      {c.isRestricted && <span title="Only the creator and Admin can see this" className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-50 text-amber-700 border-amber-200"><Lock size={10} /> Private</span>}
+                      {c.isRestricted && <span title={c.sharedWithMe ? "An admin shared this private credential with you" : "Only the creator, Admin and the people an admin shared it with can see this"} className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-50 text-amber-700 border-amber-200"><Lock size={10} /> Private{c.sharedWithMe ? " · shared with you" : c.sharedCount > 0 ? ` · ${c.sharedCount} shared` : ""}</span>}
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-500 whitespace-nowrap">
                       {c.passwordChangedAt ? <>{fmtDate(c.passwordChangedAt)}<br /><span className="text-slate-400">by {c.passwordChangedByName || "—"}</span></> : "—"}
@@ -393,6 +397,7 @@ export default function Credentials() {
                     <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center justify-center gap-1">
                         <button onClick={() => openHistory(c)} className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg" title="Password history"><History size={15} /></button>
+                        {isAdmin && c.isRestricted && <button onClick={() => setShareFor(c)} className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg" title="Share this private credential"><Share2 size={14} /></button>}
                         {canManage && <button onClick={() => openEdit(c)} className="p-1.5 text-indigo-500 hover:bg-indigo-50 rounded-lg" title="Edit"><Pencil size={14} /></button>}
                         {canManage && <button onClick={() => handleDelete(c)} className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg" title="Delete"><Trash2 size={15} /></button>}
                       </div>
@@ -476,6 +481,7 @@ export default function Credentials() {
 
             <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-100">
               <button onClick={() => { const c = selected; setSelected(null); openHistory(c); }} className="px-4 py-2 rounded-xl text-slate-600 hover:bg-slate-100 text-sm font-bold flex items-center gap-1.5"><History size={14} /> History</button>
+              {isAdmin && selected.isRestricted && <button onClick={() => { const c = selected; setSelected(null); setShareFor(c); }} className="px-4 py-2 rounded-xl text-amber-700 hover:bg-amber-50 text-sm font-bold flex items-center gap-1.5"><Share2 size={14} /> Share</button>}
               {canManage && <button onClick={() => openEdit(selected)} className="px-4 py-2 rounded-xl text-indigo-600 hover:bg-indigo-50 text-sm font-bold flex items-center gap-1.5"><Pencil size={14} /> Edit</button>}
               {canManage && <button onClick={() => handleDelete(selected)} className="px-4 py-2 rounded-xl text-rose-600 hover:bg-rose-50 text-sm font-bold flex items-center gap-1.5"><Trash2 size={14} /> Delete</button>}
               <button onClick={() => setSelected(null)} className="px-5 py-2 font-bold text-slate-600 hover:bg-slate-100 rounded-xl text-sm">Close</button>
@@ -664,6 +670,7 @@ export default function Credentials() {
           </div>
         </div>
       )}
+      {shareFor && <CredentialShareModal credential={shareFor} onClose={() => setShareFor(null)} onSaved={() => { setShareFor(null); load(); }} />}
     </div>
   );
 }

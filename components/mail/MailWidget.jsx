@@ -46,6 +46,7 @@ export default function MailWidget() {
                 <span className="min-w-0">
                   <span className={`block truncate ${m.isRead ? "font-semibold" : "font-bold"}`}>{m.fromName || m.fromAddress}</span>
                   <span className="block truncate text-[11px] font-medium text-slate-500">{m.subject || "(no subject)"}</span>
+                  {m.accountName && <span className="block truncate text-[10px] font-semibold text-indigo-500">To: {m.accountName}</span>}
                 </span>
               </span>
               <span className="shrink-0 text-[11px] font-semibold text-slate-400">

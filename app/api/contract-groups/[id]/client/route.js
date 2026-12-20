@@ -36,10 +36,12 @@ export const POST = withErrorHandling(async (request, { params }) => {
   const clientGuid = randomUUID();
   const clientName = safeStr(group.name, "");
   await mysqlPool.query(
-    `INSERT INTO clients (guid, companyGuid, name, gstNumber, contactNumber, buyerAddress, shippingAddress)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [clientGuid, user.companyId, clientName, safeStr(src?.buyerGstin, "").toUpperCase() || null, safeStr(src?.buyerContact, "") || null,
-      safeStr(src?.buyerAddress, "") || null, safeStr(src?.buyerAddress, "") || null]
+    `INSERT INTO clients (guid, companyGuid, name, gstNumber, contactNumber, buyerAddress, shippingAddress, contactPerson, altContactNumber, department)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    // the contact details typed for the group win over the number printed in the contract
+    [clientGuid, user.companyId, clientName, safeStr(src?.buyerGstin, "").toUpperCase() || null, safeStr(group.contactNumber, "") || safeStr(src?.buyerContact, "") || null,
+      safeStr(src?.buyerAddress, "") || null, safeStr(src?.buyerAddress, "") || null,
+      safeStr(group.contactName, "") || null, safeStr(group.altContactNumber, "") || null, safeStr(group.department, "") || null]
   );
   await logUserActivity(mysqlPool, user, "Add Client", [{ field: "name", newValue: clientName }], request.headers.get("x-forwarded-for") || null);
   await mysqlPool.query("UPDATE contract_groups SET clientGuid = ? WHERE guid = ?", [clientGuid, group.guid]);

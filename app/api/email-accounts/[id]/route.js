@@ -3,6 +3,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, authorizeMasterWrite, authorizeMasterDelete, isSuperUser, ApiError } from "@/lib/auth";
 import { normalizeRole } from "@/lib/helpers";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
+import { ensureEmailAccountsRulesColumn, cleanRules } from "@/lib/emailSenderRules";
 import { ensureEmailAccountsSignatureColumn, ensureEmailAccountsSharedColumn } from "@/lib/emailAccountsMigration";
 
 async function validatePurpose(purpose) {
@@ -49,7 +50,7 @@ export const PUT = withErrorHandling(async (request, { params }) => {
   const body = await parseJsonBody(request);
   const {
     companyGuid, purpose, accountName, smtpHost, smtpPort, smtpSecure, smtpUser, smtpPass, fromName, fromEmail, isActive,
-    imapEnabled, imapHost, imapPort, imapSecure, signature, sharedWith,
+    imapEnabled, imapHost, imapPort, imapSecure, signature, sharedWith, senderRules,
   } = body;
 
   await validatePurpose(purpose);
@@ -92,6 +93,12 @@ export const PUT = withErrorHandling(async (request, { params }) => {
     params2
   );
   if (result.affectedRows === 0) throw new ApiError(404, "Email account not found");
+
+  // sender rules: only Admin and the person who added the account can change them
+  if ((isAdmin || isOwner) && Array.isArray(senderRules)) {
+    await ensureEmailAccountsRulesColumn();
+    await mysqlPool.query("UPDATE email_accounts SET senderRules = ? WHERE guid = ?", [cleanRules(senderRules), id]);
+  }
 
   return NextResponse.json({ message: "Email account updated" });
 });

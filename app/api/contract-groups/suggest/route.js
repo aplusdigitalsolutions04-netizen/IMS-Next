@@ -4,11 +4,11 @@ import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import { authorizeGroups, scopeCompanyGuids, loadCompanyNames, loadUngroupedContracts, isValidMatchFields, fieldValue } from "@/lib/contractGroupsHelpers";
 
 // Finds combinations: contracts (not yet in any group) that share the SAME
-// value for every chosen field, keeping only combinations with 2+ contracts.
+// value for every chosen field, keeping only combinations with 2+ contracts (or 1+ when includeSingle is set).
 export const POST = withErrorHandling(async (request) => {
   const user = await authenticateRequest(request);
   await authorizeGroups(user);
-  const { fields } = await parseJsonBody(request);
+  const { fields, includeSingle } = await parseJsonBody(request);
   if (!isValidMatchFields(fields)) throw new ApiError(400, "Choose at least one matching field.");
 
   const contracts = await loadUngroupedContracts(scopeCompanyGuids(user));
@@ -24,7 +24,7 @@ export const POST = withErrorHandling(async (request) => {
   }
 
   const result = [...clusters.values()]
-    .filter((cl) => cl.contracts.length > 1)
+    .filter((cl) => includeSingle || cl.contracts.length > 1) // includeSingle: a contract with no match of its own can become a one-contract group
     .map((cl) => {
       const c0 = cl.contracts[0];
       return {

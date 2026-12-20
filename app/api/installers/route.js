@@ -4,7 +4,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireCompany, requirePermission, authorizeMasterWrite } from "@/lib/auth";
 import { logUserActivity } from "@/lib/helpers";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
-import { ensureInstallerTables, getInstallerColumns, cleanInstaller, withValues, assertNotDuplicate, syncInstallersFromInstallations } from "@/lib/installerMaster";
+import { ensureInstallerTables, getInstallerColumns, cleanInstaller, withValues, assertNotDuplicate, syncInstallersFromInstallations, loadInstallerWork, summarizeWork } from "@/lib/installerMaster";
 
 // Installer Master uses the same permission as Client Master / OEM Master ("clientMaster"), so no new role setting is needed.
 export const GET = withErrorHandling(async (request) => {
@@ -17,7 +17,9 @@ export const GET = withErrorHandling(async (request) => {
     "SELECT guid, state, city, name, companyName, address, phone, pincode, department, fees, assignments, customValues FROM installer_master WHERE isActive = 1 AND companyGuid = ? ORDER BY name ASC",
     [user.companyId]
   );
-  return NextResponse.json({ data: rows.map(withValues), columns: await getInstallerColumns(user.companyId) });
+  // status / job count / states worked in, from the installations each technician did (never written anywhere, only read)
+  const work = await loadInstallerWork(user.companyId).catch((err) => { console.error("[installers] work summary failed:", err.message); return new Map(); });
+  return NextResponse.json({ data: rows.map((r) => ({ ...withValues(r), work: summarizeWork(work.get(r.guid) || []) })), columns: await getInstallerColumns(user.companyId) });
 });
 
 export const POST = withErrorHandling(async (request) => {

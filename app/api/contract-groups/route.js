@@ -4,6 +4,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, ApiError, hasAllCompaniesAccess, resolveScopedCompanyGuid } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
 import {
+  cleanContact,
   authorizeGroups, scopeCompanyGuids, loadCompanyNames, buildContractRows, insertRows, isValidMatchFields, cleanReason, recordExclusion, recordInclusion,
   parseJson, CONTRACT_COLS, CANCELLED_SOURCE_STATUSES, groupVisibility, ownRowsFilter,
   requireGroupFlag,
@@ -21,7 +22,7 @@ export const GET = withErrorHandling(async (request) => {
   const own = ownRowsFilter(user);
 
   const [groups] = await mysqlPool.query(
-    `SELECT g.guid, g.companyGuid, g.name, g.matchFields, g.clientGuid, g.customValues, g.createdAt FROM contract_groups g
+    `SELECT g.guid, g.companyGuid, g.name, g.matchFields, g.clientGuid, g.customValues, g.contactName, g.contactNumber, g.altContactNumber, g.department, g.createdAt FROM contract_groups g
       WHERE g.isDeleted = 0 AND ${vis.sql} ORDER BY g.createdAt DESC`,
     vis.params
   );
@@ -46,6 +47,7 @@ export const GET = withErrorHandling(async (request) => {
       return {
         guid: g.guid, name: g.name, companyGuid: g.companyGuid, companyName: names.get(g.companyGuid) || "",
         clientGuid: g.clientGuid, matchFields: parseJson(g.matchFields, []),
+        contactName: g.contactName || "", contactNumber: g.contactNumber || "", altContactNumber: g.altContactNumber || "", department: g.department || "",
         customValues: parseJson(g.customValues, {}),
         contractCount: Number(s?.contractCount || 0), hasPaid: Number(s?.paidRows || 0) > 0, totalOrderValue: Number(s?.totalOrderValue || 0), pendingDispatch: Number(s?.pendingDispatch || 0),
       };
@@ -56,6 +58,13 @@ export const GET = withErrorHandling(async (request) => {
   });
 });
 
+// Writes the contact details (only the ones that were sent) onto a group
+async function saveContact(guid, contact) {
+  const keys = Object.keys(contact);
+  if (!keys.length) return;
+  await mysqlPool.query(`UPDATE contract_groups SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE guid = ?`, [...keys.map((k) => contact[k]), guid]);
+}
+
 // Create one group from a chosen set of contracts (snapshot rows are copied
 // in; nothing is written to the contracts/orders themselves).
 export const POST = withErrorHandling(async (request) => {
@@ -63,7 +72,9 @@ export const POST = withErrorHandling(async (request) => {
   await authorizeGroups(user);
   requireGroupFlag(user, "allow_group_create", "create groups");
   const scope = scopeCompanyGuids(user);
-  const { name, matchFields, matchValues, contractGuids, excluded, reincluded, empty } = await parseJsonBody(request);
+  const body = await parseJsonBody(request);
+  const { name, matchFields, matchValues, contractGuids, excluded, reincluded, empty } = body;
+  const contact = cleanContact(body);
 
   // An empty group made by hand (no combination): only a name. Its lines come later, typed in or imported from Excel into the group.
   if (empty) {
@@ -76,17 +87,26 @@ export const POST = withErrorHandling(async (request) => {
       "INSERT INTO contract_groups (guid, companyGuid, name, matchFields, matchValues, createdBy) VALUES (?, ?, ?, ?, ?, ?)",
       [guid, user.companyId, groupName, JSON.stringify([]), JSON.stringify({}), user.username || user.id || null]
     );
+    await saveContact(guid, contact);
+    // the page's own extra fields (custom columns) typed in the pop-up: only values of existing columns are kept
+    if (body.customValues && typeof body.customValues === "object") {
+      const [cols] = await mysqlPool.query("SELECT guid FROM contract_group_columns WHERE isActive = 1");
+      const ok = new Set(cols.map((c) => c.guid));
+      const cv = {};
+      for (const [k, val] of Object.entries(body.customValues)) { const t = String(val ?? "").trim().slice(0, 500); if (ok.has(k) && t) cv[k] = t; }
+      if (Object.keys(cv).length) await mysqlPool.query("UPDATE contract_groups SET customValues = ? WHERE guid = ?", [JSON.stringify(cv), guid]);
+    }
     return NextResponse.json({ message: "Group created", guid }, { status: 201 });
   }
 
   if (!isValidMatchFields(matchFields)) throw new ApiError(400, "Choose at least one matching field.");
-  if (!Array.isArray(contractGuids) || contractGuids.length < 2) throw new ApiError(400, "A group needs at least 2 contracts.");
+  if (!Array.isArray(contractGuids) || contractGuids.length < 1) throw new ApiError(400, "Choose at least 1 contract for the group.");
 
   const [contracts] = await mysqlPool.query(
     `SELECT ${CONTRACT_COLS} FROM contracts WHERE isDeleted = 0 AND guid IN (?) ${scope ? "AND companyGuid IN (?)" : ""}`,
     scope ? [contractGuids, scope] : [contractGuids]
   );
-  if (contracts.length < 2) throw new ApiError(400, "Selected contracts were not found.");
+  if (contracts.length < 1) throw new ApiError(400, "Selected contracts were not found.");
   const [taken] = await mysqlPool.query(
     `SELECT DISTINCT sourceGuid FROM contract_group_rows WHERE sourceType = 'contract' AND sourceGuid IN (?)
        AND groupGuid IN (SELECT guid FROM contract_groups WHERE isDeleted = 0)`,
@@ -101,6 +121,7 @@ export const POST = withErrorHandling(async (request) => {
     "INSERT INTO contract_groups (guid, companyGuid, name, matchFields, matchValues, createdBy) VALUES (?, ?, ?, ?, ?, ?)",
     [guid, user.companyId, groupName, JSON.stringify(matchFields), JSON.stringify(matchValues || {}), user.username || user.id || null]
   );
+  await saveContact(guid, contact);
   const rows = await buildContractRows(contracts, await loadCompanyNames());
   await insertRows(guid, rows);
 

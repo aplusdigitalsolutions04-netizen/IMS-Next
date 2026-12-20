@@ -36,6 +36,7 @@ const EMPTY_FORM = {
   imapSecure: true,
   signature: "",
   sharedWith: [],
+  senderRules: [],
   createdBy: null, // who added the account; empty while adding a new one (that will be the current user)
 };
 
@@ -125,6 +126,7 @@ export default function EmailAccounts() {
       imapSecure: acc.imapSecure === undefined ? true : !!acc.imapSecure,
       signature: acc.signature || "",
       sharedWith: Array.isArray(acc.sharedWith) ? acc.sharedWith.map(String) : [],
+      senderRules: Array.isArray(acc.senderRules) ? acc.senderRules.map((r) => ({ match: r.match, userIds: (r.userIds || []).map(String) })) : [],
       createdBy: acc.createdBy || null,
     });
     setTestResult(null);
@@ -487,6 +489,34 @@ export default function EmailAccounts() {
                       </div>
                     </div>
                   )}
+                </div>
+              )}
+
+              {(isAdmin || !form.guid || isOwnerOf(form)) && (
+                <div className="rounded-xl border border-slate-200 p-3">
+                  <p className="text-xs font-bold text-slate-700">Show some mails only to certain people (optional)</p>
+                  <p className="mb-2 text-[11px] text-slate-400">Type a sender address (a@b.com) or a whole domain (@b.com) and tick who may see those mails. Everyone else this mailbox is shared with will not see them (a person must also be ticked in Shared With above to see this mailbox at all). Mails that match no rule stay visible to all of them. Admin and the person who added the mailbox see everything.</p>
+                  <div className="space-y-2">
+                    {form.senderRules.map((r, i) => (
+                      <div key={i} className="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                        <div className="flex gap-2">
+                          <input value={r.match} onChange={(e) => handleField("senderRules", form.senderRules.map((x, k) => (k === i ? { ...x, match: e.target.value } : x)))} placeholder="sender@example.com or @example.com" className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-400" />
+                          <button type="button" onClick={() => handleField("senderRules", form.senderRules.filter((_, k) => k !== i))} className="shrink-0 text-[11px] font-semibold text-rose-600 hover:text-rose-700">Remove</button>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {shareable.map((u) => {
+                            const on = r.userIds.includes(String(u.id));
+                            return (
+                              <label key={u.id} className={`cursor-pointer rounded-lg border px-2 py-1 text-[11px] font-semibold ${on ? "border-indigo-300 bg-indigo-50 text-indigo-700" : "border-slate-200 bg-white text-slate-500"}`}>
+                                <input type="checkbox" className="hidden" checked={on} onChange={() => handleField("senderRules", form.senderRules.map((x, k) => (k === i ? { ...x, userIds: on ? x.userIds.filter((id) => id !== String(u.id)) : [...x.userIds, String(u.id)] } : x)))} /> {u.name}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <button type="button" onClick={() => handleField("senderRules", [...form.senderRules, { match: "", userIds: [] }])} className="mt-2 rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100">+ Add rule</button>
                 </div>
               )}
 

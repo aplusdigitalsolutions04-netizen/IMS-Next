@@ -1,8 +1,9 @@
 "use client";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { RotateCcw, Check, Plus, Ban, Search } from "lucide-react";
 import { PERMISSIONS_LIST, EDIT_PERMISSIONS } from "./constants";
-import { getViewLayout, getEditLayout } from "./permissionLayout";
+import api from "@/lib/client/apiClient";
+import { getViewLayout, getEditLayout, setCustomPagesForLayout } from "./permissionLayout";
 
 export const EMPTY_OVERRIDES = { extra: [], blocked: [], extraEdit: [], blockedEdit: [] };
 
@@ -63,8 +64,15 @@ export default function CustomAccess({ role, overrides, onChange }) {
     return fromRole ? "role" : "off";
   };
 
+  // Admin-made pages: their permissions are listed inside the sub-menu each page sits in
+  const [cpVersion, setCpVersion] = useState(0);
+  useEffect(() => {
+    let live = true;
+    api.get("/custom-pages?forPermissions=1").then((r) => { if (live) { setCustomPagesForLayout(r.data.pages || []); setCpVersion((v) => v + 1); } }).catch(() => {});
+    return () => { live = false; };
+  }, []);
   // laid out like the sidebar: section > sub-menu (see permissionLayout.js)
-  const viewGroups = useMemo(() => getViewLayout().map((g) => ({ name: `${g.section} › ${g.name}`, items: g.items.map((p) => ({ id: p.id, label: p.label })) })), []);
+  const viewGroups = useMemo(() => getViewLayout().map((g) => ({ name: `${g.section} › ${g.name}`, items: g.items.map((p) => ({ id: p.id, label: p.label })) })), [cpVersion]);
   const editGroups = useMemo(() => getEditLayout().map((g) => ({ name: `${g.section} › ${g.name}`, items: g.items.map((e) => ({ id: e.key, label: e.label })) })), []);
 
   const kind = tab === "pages" ? "view" : "edit";

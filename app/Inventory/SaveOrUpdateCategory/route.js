@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requireAuth, requireCompany, authorizeMasterWrite } from "@/lib/auth";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
+import { createNotification } from "@/lib/notifications";
 
 export const POST = withErrorHandling(async (request) => {
   const body = await parseJsonBody(request);
@@ -20,6 +21,14 @@ export const POST = withErrorHandling(async (request) => {
   } else {
     finalCategoryId = uuidv4();
     await mysqlPool.execute("INSERT INTO inventorycategorymaster (categoryId, companyGuid, categoryName, showMrp) VALUES (?, ?, ?, ?)", [finalCategoryId, user.companyId, CategoryName, showMrpBit]);
+    // Contract Workflow gives each stage's work to the employee of the product category, so whoever manages the workflow is told
+    // that a new category exists and needs an employee (Contract Workflow Setup > the stage > employee categories).
+    await createNotification(mysqlPool, {
+      targetRole: "Admin", targetEditFlag: "allow_manage_workflow",
+      title: "New product category created",
+      message: `Category "${String(CategoryName || "").slice(0, 100)}" was added. In Contract Workflow Setup, choose which employee should get the contracts of this category.`,
+      type: "info", priority: "high", link: "/contractWorkflowSetup", companyGuid: user.companyId,
+    });
   }
   return NextResponse.json({ message: "Success", categoryId: finalCategoryId });
 });

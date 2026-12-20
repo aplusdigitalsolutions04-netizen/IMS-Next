@@ -3,6 +3,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requirePermission, isSuperUser } from "@/lib/auth";
 import { normalizeRole } from "@/lib/helpers";
 import { withErrorHandling } from "@/lib/apiResponse";
+import { senderRuleExclusion } from "@/lib/emailSenderRules";
 import { ensureEmailAccountsOwnerColumn, ensureEmailAccountsSharedColumn } from "@/lib/emailAccountsMigration";
 
 // Dashboard Mail card: counts + the latest few messages. Same visibility rule
@@ -20,6 +21,9 @@ export const GET = withErrorHandling(async (request) => {
     clause = " AND (a.createdBy = ? OR JSON_CONTAINS(a.sharedWith, JSON_QUOTE(?)))";
     params.push(user.id, String(user.id));
   }
+  const rule = await senderRuleExclusion(user, isSuperUser(normalizeRole(user.role)));
+  clause += rule.sql;
+  params.push(...rule.params);
 
   // only the working company's mail (see the inbox list)
   if (user.companyId) {
@@ -38,7 +42,7 @@ export const GET = withErrorHandling(async (request) => {
   );
 
   const [latest] = await mysqlPool.query(
-    `SELECT m.guid, m.fromName, m.fromAddress, m.subject, m.receivedAt, m.isRead
+    `SELECT m.guid, m.fromName, m.fromAddress, m.subject, m.receivedAt, m.isRead, a.accountName
        FROM email_messages m
        LEFT JOIN email_accounts a ON m.emailAccountGuid = a.guid
       WHERE 1=1 ${clause}

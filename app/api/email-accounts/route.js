@@ -4,6 +4,7 @@ import { mysqlPool } from "@/lib/db";
 import { authenticateRequest, requirePermission, authorizeMasterWrite, isSuperUser, ApiError } from "@/lib/auth";
 import { normalizeRole } from "@/lib/helpers";
 import { withErrorHandling, parseJsonBody } from "@/lib/apiResponse";
+import { ensureEmailAccountsRulesColumn, parseRules, cleanRules } from "@/lib/emailSenderRules";
 import { ensureEmailAccountsOwnerColumn, ensureEmailAccountsSignatureColumn, ensureEmailAccountsSharedColumn } from "@/lib/emailAccountsMigration";
 
 function parseSharedWith(raw) {
@@ -26,6 +27,7 @@ export const GET = withErrorHandling(async (request) => {
   await ensureEmailAccountsOwnerColumn();
   await ensureEmailAccountsSignatureColumn();
   await ensureEmailAccountsSharedColumn();
+  await ensureEmailAccountsRulesColumn();
 
   const [rows] = await mysqlPool.query(`
     SELECT e.*, c.name as companyName
@@ -44,7 +46,7 @@ export const GET = withErrorHandling(async (request) => {
     ? rows
     : rows.filter((r) => r.createdBy === user.id || parseSharedWith(r.sharedWith).includes(String(user.id)));
   // Never send the SMTP password back to the client.
-  const sanitized = visible.map(({ smtpPass, sharedWith, ...rest }) => ({ ...rest, sharedWith: parseSharedWith(sharedWith) }));
+  const sanitized = visible.map(({ smtpPass, sharedWith, senderRules, ...rest }) => ({ ...rest, sharedWith: parseSharedWith(sharedWith), senderRules: parseRules(senderRules) }));
   return NextResponse.json({ data: sanitized });
 });
 
@@ -58,7 +60,7 @@ export const POST = withErrorHandling(async (request) => {
   const body = await parseJsonBody(request);
   const {
     companyGuid, purpose, accountName, smtpHost, smtpPort, smtpSecure, smtpUser, smtpPass, fromName, fromEmail, isActive,
-    imapEnabled, imapHost, imapPort, imapSecure, signature, sharedWith,
+    imapEnabled, imapHost, imapPort, imapSecure, signature, sharedWith, senderRules,
   } = body;
 
   await validatePurpose(purpose);
@@ -116,6 +118,9 @@ export const POST = withErrorHandling(async (request) => {
       user.id, signature || null, sharedWithJson,
     ]
   );
+
+  const rulesJson = cleanRules(senderRules);
+  if (rulesJson) { await ensureEmailAccountsRulesColumn(); await mysqlPool.query("UPDATE email_accounts SET senderRules = ? WHERE guid = ?", [rulesJson, guid]); }
 
   return NextResponse.json({ message: "Email account created", guid });
 });

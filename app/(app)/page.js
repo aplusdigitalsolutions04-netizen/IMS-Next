@@ -26,6 +26,7 @@ import ContractWorkflowWidget from "@/components/contractWorkflow/ContractWorkfl
 import ContractGroupsWidget from "@/components/contractGroups/ContractGroupsWidget";
 import ShopifyWidget from "@/components/shopify/ShopifyWidget";
 import MailWidget from "@/components/mail/MailWidget";
+import RtoReturnAlert from "@/components/dashboard/RtoReturnAlert";
 import KpiCard from "@/components/dashboard/KpiCard";
 import { dashboardBannerService } from "@/lib/services/dashboardBannerService";
 import { WelcomeBanner, PlatformOrdersCard, ActiveOrdersCard, QuickActionsCard, RecentOrdersCard } from "@/components/dashboard/DashboardExtras";
@@ -63,10 +64,14 @@ function buildFYOptions(count = 6) {
   return Array.from({ length: count }, (_, i) => {
     const startYear = currentStart - i;
     return { key: String(startYear), label: `FY ${startYear}-${String(startYear + 1).slice(2)}` };
-  });
+  }).concat([{ key: ALL_YEARS, label: "All years" }]);
 }
 
+// "All years" = no date limit: every order, every year (the range just has to be wider than any real date).
+const ALL_YEARS = "all";
+
 function getFYRange(startYearKey) {
+  if (startYearKey === ALL_YEARS) return { start: new Date(2000, 0, 1, 0, 0, 0, 0), end: new Date(2100, 11, 31, 23, 59, 59, 999) };
   const startYear = Number(startYearKey);
   const start = new Date(startYear, 3, 1, 0, 0, 0, 0);
   const end = new Date(startYear + 1, 2, 31, 23, 59, 59, 999);
@@ -130,9 +135,10 @@ export default function DashboardPage() {
   const dispatches = filteredData ? filteredData.dispatches : ownDispatches;
   const returns = filteredData ? filteredData.returns : ownReturns;
 
-  const onNavigate = (tab) => {
+  // `ownQuery` (e.g. "day=all&tab=rto") replaces the dashboard's time filter: the RTO alert is about everything pending, not about a period.
+  const onNavigate = (tab, ownQuery) => {
     const path = `/${tab === "dashboard" ? "" : tab}`;
-    const query = buildDayFilterQuery(dayFilter, customStart, customEnd);
+    const query = ownQuery ?? buildDayFilterQuery(dayFilter, customStart, customEnd);
     router.push(query ? `${path}?${query}` : path);
   };
 
@@ -404,7 +410,30 @@ export default function DashboardPage() {
   // respecting the same Category filter used by Stock Distribution. Each bar
   // also carries its year/monthIndex so clicking it can drill into day-wise
   // sales for that specific month (see salesByDay + selectedSalesMonth below).
-  const salesByMonth = Array.from({ length: 12 }, (_, i) => {
+  // "All years": one bar per financial year instead (from the first year that has a sale up to the current one); no month drill-down there.
+  const allYears = fyFilter === ALL_YEARS;
+  const firstFyStart = allYears
+    ? activeDispatches.reduce((min, x) => {
+        const xd = new Date(x.dispatchDate || x.createdAt);
+        if (Number.isNaN(xd.getTime())) return min;
+        const fy = xd.getMonth() >= 3 ? xd.getFullYear() : xd.getFullYear() - 1;
+        return fy >= 2000 && fy < min ? fy : min;
+      }, getCurrentFYStartYear())
+    : 0;
+  const salesByFy = allYears
+    ? Array.from({ length: getCurrentFYStartYear() - firstFyStart + 1 }, (_, i) => {
+        const y = firstFyStart + i;
+        const { start, end } = getFYRange(String(y));
+        const total = activeDispatches
+          .filter((x) => {
+            const xd = new Date(x.dispatchDate || x.createdAt);
+            return xd >= start && xd <= end && modelCategoryMatches(x.serialGuid || x.serialNumberId);
+          })
+          .reduce((sum, x) => sum + (Number(x.sellingPrice) || 0), 0);
+        return { month: `FY ${String(y).slice(2)}-${String(y + 1).slice(2)}`, sales: total, year: y, monthIndex: 3, isFy: true };
+      })
+    : [];
+  const salesByMonth = allYears ? salesByFy : Array.from({ length: 12 }, (_, i) => {
     const d = new Date(fyStart.getFullYear(), fyStart.getMonth() + i, 1);
     const label = d.toLocaleString("en-IN", { month: "short" }) + " '" + String(d.getFullYear()).slice(2);
     const total = activeDispatches
@@ -550,6 +579,8 @@ export default function DashboardPage() {
         subtitle={banner.subtitle || "Here's a quick overview of your inventory, orders and stock."}
         imageUrl={dashboardBannerService.urlFor(banner.filename)}
       />
+      {/* RTO / returns that need attention: right under the banner, so it is the first thing seen (it renders nothing when there are none) */}
+      <RtoReturnAlert onNavigate={onNavigate} />
       <div className="relative">
         <div className="absolute -top-4 -left-4 w-48 h-48 bg-gradient-to-br from-indigo-500/10 to-purple-500/10 rounded-full blur-3xl -z-10" />
 
@@ -769,7 +800,7 @@ export default function DashboardPage() {
                 <p className="text-[10px] text-slate-400">
                   {selectedSalesMonth
                     ? `Day-wise sales · ${selectedSalesMonth.label}`
-                    : `Revenue by month · ${fyLabel}${categoryFilter !== "All" ? ` · ${categoryFilter}` : ""}`}
+                    : `Revenue by ${allYears ? "financial year" : "month"} · ${fyLabel}${categoryFilter !== "All" ? ` · ${categoryFilter}` : ""}`}
                 </p>
               </div>
             </div>
@@ -824,7 +855,7 @@ export default function DashboardPage() {
                     // click a month to see its day-wise sales
                     const idx = Number(state?.activeTooltipIndex ?? state?.activeIndex);
                     const p = (Number.isInteger(idx) ? salesByMonth[idx] : null) || salesByMonth.find((x) => x.month === state?.activeLabel);
-                    if (p) setSelectedSalesMonth({ year: p.year, monthIndex: p.monthIndex, label: p.month });
+                    if (p && !p.isFy) setSelectedSalesMonth({ year: p.year, monthIndex: p.monthIndex, label: p.month });
                   }}
                 >
                   <defs>
