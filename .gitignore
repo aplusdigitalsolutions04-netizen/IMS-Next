@@ -46,9 +46,9 @@ next-env.d.ts
 .claude/
 *.zip
 
-# local uploads
-uploads/
-uploads
+# local uploads (only the folder at the project root; app/api/ecom/uploads is source code)
+/uploads/
+/uploads
 
 # temp database exports and text logs
 *.sql
